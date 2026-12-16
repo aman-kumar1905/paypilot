@@ -707,11 +707,10 @@ def _get_cached_transaction_entries(df: Optional[pd.DataFrame] = None) -> List[D
             )).lower(),
         })
 
-    if df is None:
-        with _CACHE_LOCK:
-            _TXN_RECORDS_CACHE["df_id"] = df_id
-            _TXN_RECORDS_CACHE["count"] = row_count
-            _TXN_RECORDS_CACHE["entries"] = entries
+    with _CACHE_LOCK:
+        _TXN_RECORDS_CACHE["df_id"] = df_id
+        _TXN_RECORDS_CACHE["count"] = row_count
+        _TXN_RECORDS_CACHE["entries"] = entries
 
     return entries
 
