@@ -3,7 +3,7 @@ import logging
 import time
 import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from backend.api.schemas import (
     HealthResponse,
@@ -26,6 +26,8 @@ from backend.api.schemas import (
     SLOBreachSchema,
     ConfigDiagnosticsSchema,
     OverviewAnalyticsResponse,
+    TransactionListResponse,
+    AnalyticsBreakdownResponse,
     OverviewMonthlyPoint,
     OverviewPaymentMethodHealth,
     OverviewSummarySchema,
@@ -239,13 +241,17 @@ async def acquire_session_token(
 
 
 _OVERVIEW_CACHE: Dict[str, Any] = {"df_id": None, "count": -1, "payload": None}
+_BREAKDOWN_CACHE: Dict[str, Any] = {"df_id": None, "count": -1, "payload": None}
 
 
 def reset_overview_cache() -> None:
-    """Clears cached overview analytics payload (for tests/reloads)."""
+    """Clears cached overview and breakdown analytics payloads (for tests/reloads)."""
     _OVERVIEW_CACHE["df_id"] = None
     _OVERVIEW_CACHE["count"] = -1
     _OVERVIEW_CACHE["payload"] = None
+    _BREAKDOWN_CACHE["df_id"] = None
+    _BREAKDOWN_CACHE["count"] = -1
+    _BREAKDOWN_CACHE["payload"] = None
 
 
 @router.get(
@@ -372,6 +378,85 @@ async def get_overview_analytics(
     _OVERVIEW_CACHE["df_id"] = id(df)
     _OVERVIEW_CACHE["count"] = len(df)
     _OVERVIEW_CACHE["payload"] = response_obj.model_dump()
+    return response_obj
+
+
+@router.get(
+    "/api/v1/transactions",
+    response_model=TransactionListResponse,
+    responses={
+        200: {"model": TransactionListResponse, "description": "Paginated and filtered live transactions from CSV dataset"},
+        401: {"model": ErrorResponse, "description": "Authentication required"},
+        403: {"model": ErrorResponse, "description": "Forbidden"},
+    },
+    tags=["Analysis"],
+    summary="Get Live Paginated & Filterable Transactions",
+    description="Returns paginated, filterable transaction records from cached merchant_transactions.csv data.",
+)
+async def list_transactions(
+    page: int = Query(1, ge=1, description="1-based page number"),
+    page_size: int = Query(25, ge=1, le=100, description="Rows per page (max 100)"),
+    status: Optional[str] = Query(None, description="Optional payment status filter (SUCCESS, FAILED, DROPPED, REFUNDED)"),
+    payment_method: Optional[str] = Query(None, description="Optional payment method filter (e.g. UPI, Credit_Card, Debit_Card, Netbanking, Wallet)"),
+    gateway: Optional[str] = Query(None, description="Optional gateway/method alias filter"),
+    device_type: Optional[str] = Query(None, description="Optional device filter (e.g. Mobile, Mobile_Android, Mobile_iOS, Desktop, Tablet)"),
+    search: Optional[str] = Query(None, description="Optional substring search across transaction ID, merchant, customer, category, or failure reason"),
+    user: AuthenticatedUser = Depends(require_analyst),
+) -> TransactionListResponse:
+    """Returns paginated and filterable transactions from the cached CSV dataset."""
+    from backend.tools.analytics import load_transaction_data, query_transactions
+
+    df = load_transaction_data()
+    res = query_transactions(
+        df=df,
+        page=page,
+        page_size=page_size,
+        status=status,
+        payment_method=payment_method,
+        gateway=gateway,
+        device_type=device_type,
+        search=search,
+    )
+    return TransactionListResponse(
+        items=[OverviewTransactionItem(**item) for item in res["items"]],
+        total=res["total"],
+        page=res["page"],
+        page_size=res["page_size"],
+        total_pages=res["total_pages"],
+    )
+
+
+@router.get(
+    "/api/v1/analytics/breakdown",
+    response_model=AnalyticsBreakdownResponse,
+    responses={
+        200: {"model": AnalyticsBreakdownResponse, "description": "Live deterministic chart & failure breakdowns"},
+        401: {"model": ErrorResponse, "description": "Authentication required"},
+        403: {"model": ErrorResponse, "description": "Forbidden"},
+    },
+    tags=["Analysis"],
+    summary="Get Live CSV Analytics Breakdown",
+    description="Computes deterministic funnel, payment method/gateway, device comparison, failure root-cause, and category refund breakdowns.",
+)
+async def get_analytics_breakdown_endpoint(
+    user: AuthenticatedUser = Depends(require_analyst),
+) -> AnalyticsBreakdownResponse:
+    """Returns cached deterministic breakdown analytics from merchant_transactions.csv."""
+    from backend.tools.analytics import get_analytics_breakdown, load_transaction_data
+
+    df = load_transaction_data()
+    if (
+        _BREAKDOWN_CACHE["payload"] is not None
+        and _BREAKDOWN_CACHE["df_id"] == id(df)
+        and _BREAKDOWN_CACHE["count"] == len(df)
+    ):
+        return AnalyticsBreakdownResponse(**_BREAKDOWN_CACHE["payload"])
+
+    breakdown = get_analytics_breakdown(df)
+    response_obj = AnalyticsBreakdownResponse(**breakdown)
+    _BREAKDOWN_CACHE["df_id"] = id(df)
+    _BREAKDOWN_CACHE["count"] = len(df)
+    _BREAKDOWN_CACHE["payload"] = response_obj.model_dump()
     return response_obj
 
 

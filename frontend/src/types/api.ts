@@ -281,3 +281,133 @@ export interface OverviewAnalyticsResponse {
   recent_transactions: TransactionRecord[];
   timestamp: string;
 }
+
+export interface TransactionListParams {
+  page?: number;
+  page_size?: number;
+  status?: string;
+  payment_method?: string;
+  gateway?: string;
+  device_type?: string;
+  search?: string;
+}
+
+export interface TransactionListResponse {
+  items: TransactionRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  timestamp: string;
+}
+
+export interface AnalyticsFunnelStep {
+  step: string;
+  count: number;
+  conversion_pct: number;
+  drop_pct: number;
+}
+
+export interface AnalyticsDeviceChannelStats {
+  sessions: number;
+  completed: number;
+  failed: number;
+  conversion_rate_pct: number;
+  failure_rate_pct: number;
+  lost_revenue_inr: number;
+}
+
+export interface AnalyticsDeviceDetail {
+  device: string;
+  total_attempts: number;
+  successful_count: number;
+  failed_count: number;
+  dropped_count: number;
+  conversion_rate_pct: number;
+  failure_rate_pct: number;
+  realized_revenue_inr: number;
+  lost_failed_value_inr: number;
+}
+
+export interface AnalyticsDeviceComparison {
+  mobile: AnalyticsDeviceChannelStats;
+  desktop: AnalyticsDeviceChannelStats;
+  mobile_conversion_rate_pct: number;
+  desktop_conversion_rate_pct: number;
+  mobile_desktop_gap_pct: number;
+  lost_revenue_mobile_inr: number;
+  devices: AnalyticsDeviceDetail[];
+}
+
+export interface AnalyticsPaymentMethodBreakdown {
+  method: string;
+  total_attempts: number;
+  successful_transactions: number;
+  failed_transactions: number;
+  share_pct: number;
+  success_rate_pct: number;
+  failure_rate_pct: number;
+  realized_revenue_inr: number;
+  lost_inr: number;
+}
+
+export interface AnalyticsFailureReasonItem {
+  failure_reason: string;
+  count: number;
+  share_of_failures_pct: number;
+  lost_revenue_inr: number;
+}
+
+export interface AnalyticsCategoryRefundItem {
+  category: string;
+  total_attempts: number;
+  successful_orders: number;
+  refunded_orders_count: number;
+  refund_rate_pct: number;
+  gross_revenue_inr: number;
+  refunded_amount_inr: number;
+  net_revenue_inr: number;
+}
+
+export interface AnalyticsDailyPoint {
+  date: string;
+  total_attempts: number;
+  successful_transactions: number;
+  failed_transactions: number;
+  success_rate_pct: number;
+  realized_revenue_inr: number;
+  lost_failed_revenue_inr: number;
+}
+
+export interface AnalyticsRetryRecovery {
+  recoverable_technical_loss_inr: number;
+  non_recoverable_customer_loss_inr: number;
+  recoverable_opportunity_estimate_inr: number;
+  total_failed_volume_inr: number;
+}
+
+export interface AnalyticsBreakdownSummary {
+  total_transactions: number;
+  successful_transactions: number;
+  failed_transactions: number;
+  dropped_transactions: number;
+  overall_success_rate_pct: number;
+  overall_failure_rate_pct: number;
+  total_gross_volume_inr: number;
+  realized_revenue_inr: number;
+  gross_failed_value_inr: number;
+  recoverable_opportunity_inr: number;
+}
+
+export interface AnalyticsBreakdownResponse {
+  summary: AnalyticsBreakdownSummary;
+  funnel: AnalyticsFunnelStep[];
+  device_comparison: AnalyticsDeviceComparison;
+  payment_methods: AnalyticsPaymentMethodBreakdown[];
+  failure_reasons: AnalyticsFailureReasonItem[];
+  category_refunds: AnalyticsCategoryRefundItem[];
+  daily_trend: AnalyticsDailyPoint[];
+  monthly_trend: OverviewMonthlyPoint[];
+  retry_recovery: AnalyticsRetryRecovery;
+  timestamp: string;
+}

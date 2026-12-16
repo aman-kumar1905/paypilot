@@ -219,6 +219,134 @@ class OverviewAnalyticsResponse(BaseModel):
     )
 
 
+class TransactionListResponse(BaseModel):
+    """Paginated and filterable transaction ledger backed by merchant_transactions.csv."""
+    items: List[OverviewTransactionItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    timestamp: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat(),
+        description="UTC response generation timestamp",
+    )
+
+
+class AnalyticsFunnelStep(BaseModel):
+    step: str
+    count: int
+    conversion_pct: float
+    drop_pct: float
+
+
+class AnalyticsDeviceChannelStats(BaseModel):
+    sessions: int
+    completed: int
+    failed: int
+    conversion_rate_pct: float
+    failure_rate_pct: float
+    lost_revenue_inr: float
+
+
+class AnalyticsDeviceDetail(BaseModel):
+    device: str
+    total_attempts: int
+    successful_count: int
+    failed_count: int
+    dropped_count: int
+    conversion_rate_pct: float
+    failure_rate_pct: float
+    realized_revenue_inr: float
+    lost_failed_value_inr: float
+
+
+class AnalyticsDeviceComparison(BaseModel):
+    mobile: AnalyticsDeviceChannelStats
+    desktop: AnalyticsDeviceChannelStats
+    mobile_conversion_rate_pct: float
+    desktop_conversion_rate_pct: float
+    mobile_desktop_gap_pct: float
+    lost_revenue_mobile_inr: float
+    devices: List[AnalyticsDeviceDetail]
+
+
+class AnalyticsPaymentMethodBreakdown(BaseModel):
+    method: str
+    total_attempts: int
+    successful_transactions: int
+    failed_transactions: int
+    share_pct: float
+    success_rate_pct: float
+    failure_rate_pct: float
+    realized_revenue_inr: float
+    lost_inr: float
+
+
+class AnalyticsFailureReasonItem(BaseModel):
+    failure_reason: str
+    count: int
+    share_of_failures_pct: float
+    lost_revenue_inr: float
+
+
+class AnalyticsCategoryRefundItem(BaseModel):
+    category: str
+    total_attempts: int
+    successful_orders: int
+    refunded_orders_count: int
+    refund_rate_pct: float
+    gross_revenue_inr: float
+    refunded_amount_inr: float
+    net_revenue_inr: float
+
+
+class AnalyticsDailyPoint(BaseModel):
+    date: str
+    total_attempts: int
+    successful_transactions: int
+    failed_transactions: int
+    success_rate_pct: float
+    realized_revenue_inr: float
+    lost_failed_revenue_inr: float
+
+
+class AnalyticsRetryRecovery(BaseModel):
+    recoverable_technical_loss_inr: float
+    non_recoverable_customer_loss_inr: float
+    recoverable_opportunity_estimate_inr: float
+    total_failed_volume_inr: float
+
+
+class AnalyticsBreakdownSummary(BaseModel):
+    total_transactions: int
+    successful_transactions: int
+    failed_transactions: int
+    dropped_transactions: int
+    overall_success_rate_pct: float
+    overall_failure_rate_pct: float
+    total_gross_volume_inr: float
+    realized_revenue_inr: float
+    gross_failed_value_inr: float
+    recoverable_opportunity_inr: float
+
+
+class AnalyticsBreakdownResponse(BaseModel):
+    """Live multidimensional breakdown analytics computed from merchant_transactions.csv."""
+    summary: AnalyticsBreakdownSummary
+    funnel: List[AnalyticsFunnelStep]
+    device_comparison: AnalyticsDeviceComparison
+    payment_methods: List[AnalyticsPaymentMethodBreakdown]
+    failure_reasons: List[AnalyticsFailureReasonItem]
+    category_refunds: List[AnalyticsCategoryRefundItem]
+    daily_trend: List[AnalyticsDailyPoint]
+    monthly_trend: List[OverviewMonthlyPoint]
+    retry_recovery: AnalyticsRetryRecovery
+    timestamp: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat(),
+        description="UTC response generation timestamp",
+    )
+
+
 
 
 class JobCreateRequest(BaseModel):
@@ -386,68 +514,6 @@ class DeployRecommendationResponse(BaseModel):
     role: str = Field(description="Owner role")
     estimated_revenue_impact_inr: float = Field(description="Projected recoverable revenue in INR")
     message: str = Field(description="User-facing status confirmation")
-    timestamp: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat(),
-        description="UTC response generation timestamp",
-    )
-
-
-class OverviewSummarySchema(BaseModel):
-    """High-level KPI summary computed from merchant_transactions.csv."""
-    total_gross_volume_inr: float
-    realized_revenue_inr: float
-    gross_failed_value_inr: float
-    overall_success_rate_pct: float
-    recoverable_opportunity_inr: float
-    total_transactions: int
-    successful_transactions: int
-    failed_transactions: int
-    mobile_conversion_rate_pct: float
-    desktop_conversion_rate_pct: float
-    mobile_desktop_gap_pct: float
-
-
-class OverviewMonthlyPoint(BaseModel):
-    """Monthly revenue & recovery trajectory point."""
-    period: str
-    gross_volume_inr: float
-    realized_revenue_inr: float
-    recoverable_inr: float
-    success_rate_pct: float
-
-
-class OverviewPaymentMethodHealth(BaseModel):
-    """Payment method share and success health."""
-    method: str
-    share_pct: float
-    success_rate_pct: float
-    lost_inr: float
-    total_attempts: int
-
-
-class OverviewTransactionItem(BaseModel):
-    """Lightweight recent transaction row for overview ledger."""
-    transaction_id: str
-    timestamp: str
-    merchant_id: str
-    customer_id: str
-    amount: float
-    payment_method: str
-    payment_status: str
-    failure_reason: str
-    device_type: str
-    customer_type: str
-    product_category: str
-    refund_status: str
-    checkout_step_reached: str
-
-
-class OverviewAnalyticsResponse(BaseModel):
-    """Live overview analytics computed deterministically from merchant_transactions.csv."""
-    summary: OverviewSummarySchema
-    monthly_trend: List[OverviewMonthlyPoint]
-    payment_methods: List[OverviewPaymentMethodHealth]
-    recent_transactions: List[OverviewTransactionItem]
     timestamp: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(),
         description="UTC response generation timestamp",

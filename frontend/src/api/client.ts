@@ -1,13 +1,11 @@
 /**
  * PayPilot Type-Safe API Client
  *
- * Read-only telemetry endpoints (health/readiness/jobs list/audit/SLO/config) fall back to
- * demo mock data when the backend is unreachable, since they only affect dashboard chrome.
- * Result-bearing endpoints (analyze/submitJob/deployRecommendation) do NOT fall back to mock
- * data — a failed request must surface as a visible error, never as a fabricated AI result.
+ * All data endpoints communicate directly with the FastAPI backend without mock data fallbacks.
  */
 
 import {
+  AnalyticsBreakdownResponse,
   AnalyzeResponse,
   AuditTrailResponse,
   ConfigDiagnosticsSchema,
@@ -19,10 +17,9 @@ import {
   PrioritizedActionItem,
   ReadinessResponse,
   SLOResponseSchema,
+  TransactionListParams,
+  TransactionListResponse,
 } from '../types/api';
-import {
-  MOCK_JOBS,
-} from './mockData';
 
 const DEFAULT_PROD_API_URL = 'https://paypilot-pjye.onrender.com';
 
@@ -393,10 +390,10 @@ class PayPilotApiClient {
       return await res.json();
     } catch {
       return {
-        total_jobs: MOCK_JOBS.length,
+        total_jobs: 0,
         limit,
         offset,
-        jobs: MOCK_JOBS,
+        jobs: [],
         timestamp: new Date().toISOString(),
       };
     }
@@ -426,19 +423,13 @@ class PayPilotApiClient {
    * Get Background Job by ID
    */
   async getJob(jobId: string): Promise<JobResponse> {
-    try {
-      await ensureSessionToken();
-      const res = await fetch(`${BASE_URL}/api/v1/jobs/${jobId}`, {
-        headers: this.getHeaders(),
-      });
+    await ensureSessionToken();
+    const res = await fetch(`${BASE_URL}/api/v1/jobs/${jobId}`, {
+      headers: this.getHeaders(),
+    });
 
-      if (!res.ok) throw new Error(`Get job failed: ${res.status}`);
-      return await res.json();
-    } catch {
-      const found = MOCK_JOBS.find((j) => j.job_id === jobId);
-      if (found) return found;
-      throw new Error(`Job '${jobId}' not found.`);
-    }
+    if (!res.ok) throw new Error(`Get job failed: ${res.status}`);
+    return await res.json();
   }
 
   /**
@@ -451,6 +442,50 @@ class PayPilotApiClient {
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
       throw new Error(errorData.detail || `Overview analytics failed: ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  /**
+   * Live CSV Paginated & Filterable Transactions (requires analyst session or API key).
+   */
+  async getTransactions(
+    params: TransactionListParams = {},
+    signal?: AbortSignal
+  ): Promise<TransactionListResponse> {
+    const searchParams = new URLSearchParams();
+    if (params.page) searchParams.set('page', String(params.page));
+    if (params.page_size) searchParams.set('page_size', String(params.page_size));
+    if (params.status && params.status !== 'ALL') searchParams.set('status', params.status);
+    if (params.payment_method && params.payment_method !== 'ALL') {
+      searchParams.set('payment_method', params.payment_method);
+    }
+    if (params.gateway && params.gateway !== 'ALL') searchParams.set('gateway', params.gateway);
+    if (params.device_type && params.device_type !== 'ALL') {
+      searchParams.set('device_type', params.device_type);
+    }
+    if (params.search && params.search.trim()) searchParams.set('search', params.search.trim());
+
+    const qs = searchParams.toString();
+    const url = `${BASE_URL}/api/v1/transactions${qs ? `?${qs}` : ''}`;
+    const res = await this.fetchAuthenticated(url, { signal });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Transactions fetch failed: ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  /**
+   * Live CSV Analytics Breakdowns & Charts (requires analyst session or API key).
+   */
+  async getAnalyticsBreakdown(signal?: AbortSignal): Promise<AnalyticsBreakdownResponse> {
+    const res = await this.fetchAuthenticated(`${BASE_URL}/api/v1/analytics/breakdown`, {
+      signal,
+    });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Analytics breakdown failed: ${res.status}`);
     }
     return await res.json();
   }

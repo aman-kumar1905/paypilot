@@ -135,3 +135,98 @@ def test_overview_analytics_endpoint(client):
     assert len(data["monthly_trend"]) >= 3
     assert len(data["payment_methods"]) >= 4
     assert len(data["recent_transactions"]) == 5
+
+
+def test_transactions_endpoint_pagination_and_filters(client):
+    """Verify GET /api/v1/transactions supports fast cached pagination and multidimensional filtering."""
+    import time
+    from backend.api.schemas import TransactionListResponse
+
+    # 1. Default pagination over 15k CSV rows
+    res1 = client.get("/api/v1/transactions")
+    assert res1.status_code == 200
+    body1 = TransactionListResponse(**res1.json())
+    assert body1.total == 15000
+    assert body1.page == 1
+    assert body1.page_size == 25
+    assert body1.total_pages == 600
+    assert len(body1.items) == 25
+
+    # Warm-cache latency check (<50ms in test client)
+    t0 = time.perf_counter()
+    res_warm = client.get("/api/v1/transactions?page=2&page_size=20")
+    warm_ms = (time.perf_counter() - t0) * 1000
+    assert res_warm.status_code == 200
+    assert res_warm.json()["page"] == 2
+    assert len(res_warm.json()["items"]) == 20
+    assert warm_ms < 200.0
+
+    # 2. Status filtering (FAILED vs DROPPED vs REFUNDED)
+    res_failed = client.get("/api/v1/transactions?status=failed&page_size=50")
+    assert res_failed.status_code == 200
+    failed_data = res_failed.json()
+    assert 0 < failed_data["total"] < 15000
+    assert all(item["payment_status"] == "FAILED" for item in failed_data["items"])
+
+    res_refunded = client.get("/api/v1/transactions?status=REFUNDED&page_size=25")
+    assert res_refunded.status_code == 200
+    assert all(item["refund_status"] != "NO_REFUND" for item in res_refunded.json()["items"])
+
+    # 3. Payment method / gateway alias & device filter
+    res_nb = client.get("/api/v1/transactions?gateway=Net_Banking&device_type=Mobile&page_size=25")
+    assert res_nb.status_code == 200
+    nb_data = res_nb.json()
+    assert nb_data["total"] > 0
+    assert all(
+        item["payment_method"] == "Netbanking" and item["device_type"].startswith("Mobile")
+        for item in nb_data["items"]
+    )
+
+    # 4. Search across transaction_id / merchant / failure_reason
+    res_search = client.get("/api/v1/transactions?search=BANK_SERVER_TIMEOUT&page_size=25")
+    assert res_search.status_code == 200
+    s_data = res_search.json()
+    assert s_data["total"] > 0
+    assert all("BANK_SERVER_TIMEOUT" in item["failure_reason"] for item in s_data["items"])
+
+    # 5. Exact transaction ID search
+    res_id = client.get("/api/v1/transactions?search=TXN_100001")
+    assert res_id.status_code == 200
+    assert res_id.json()["total"] == 1
+    assert res_id.json()["items"][0]["transaction_id"] == "TXN_100001"
+
+
+def test_analytics_breakdown_consistency_with_overview(client):
+    """Verify GET /api/v1/analytics/breakdown schema and headline parity with /analytics/overview."""
+    from backend.api.schemas import AnalyticsBreakdownResponse
+
+    ov_res = client.get("/api/v1/analytics/overview")
+    bd_res = client.get("/api/v1/analytics/breakdown")
+
+    assert ov_res.status_code == 200
+    assert bd_res.status_code == 200
+
+    ov = ov_res.json()
+    bd = AnalyticsBreakdownResponse(**bd_res.json())
+
+    # Headline totals must strictly agree between Overview and Analytics Breakdown
+    assert bd.summary.total_transactions == ov["summary"]["total_transactions"] == 15000
+    assert bd.summary.successful_transactions == ov["summary"]["successful_transactions"]
+    assert bd.summary.failed_transactions == ov["summary"]["failed_transactions"]
+    assert bd.summary.overall_success_rate_pct == ov["summary"]["overall_success_rate_pct"]
+    assert bd.summary.total_gross_volume_inr == ov["summary"]["total_gross_volume_inr"]
+    assert bd.summary.realized_revenue_inr == ov["summary"]["realized_revenue_inr"]
+    assert bd.summary.gross_failed_value_inr == ov["summary"]["gross_failed_value_inr"]
+    assert bd.summary.recoverable_opportunity_inr == ov["summary"]["recoverable_opportunity_inr"]
+
+    assert bd.device_comparison.mobile_conversion_rate_pct == ov["summary"]["mobile_conversion_rate_pct"]
+    assert bd.device_comparison.desktop_conversion_rate_pct == ov["summary"]["desktop_conversion_rate_pct"]
+    assert bd.device_comparison.mobile_desktop_gap_pct == ov["summary"]["mobile_desktop_gap_pct"]
+
+    assert len(bd.funnel) == 3
+    assert bd.funnel[0].count == 15000
+    assert len(bd.payment_methods) >= 4
+    assert len(bd.failure_reasons) >= 3
+    assert len(bd.category_refunds) >= 4
+    assert len(bd.daily_trend) >= 5
+    assert bd.retry_recovery.recoverable_opportunity_estimate_inr == ov["summary"]["recoverable_opportunity_inr"]

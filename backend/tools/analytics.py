@@ -39,10 +39,15 @@ import threading
 
 _CACHED_DF: Optional[pd.DataFrame] = None
 _CACHE_LOCK = threading.Lock()
+_TXN_RECORDS_CACHE: Dict[str, Any] = {"df_id": None, "count": -1, "entries": []}
 
 
 def clear_dataset_cache() -> None:
     """Clears the active dataset repository cache (used for test isolation)."""
+    with _CACHE_LOCK:
+        _TXN_RECORDS_CACHE["df_id"] = None
+        _TXN_RECORDS_CACHE["count"] = -1
+        _TXN_RECORDS_CACHE["entries"] = []
     from backend.storage import get_transaction_repository
     try:
         repo = get_transaction_repository()
@@ -637,4 +642,366 @@ def get_what_if_success_rate(
             f"Total transaction attempt volume remains constant at {total_attempts:,}",
             f"Improvement applies uniformly across customer cohorts without inducing additional cart cancellations",
         ],
+    }
+
+
+# ============================================================================
+# 6. CACHED TRANSACTION EXPLORER & ANALYTICS BREAKDOWN
+# ============================================================================
+
+def _normalize_token(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    return value.strip().lower().replace("_", "").replace(" ", "")
+
+
+def _get_cached_transaction_entries(df: Optional[pd.DataFrame] = None) -> List[Dict[str, Any]]:
+    """Builds and caches timestamp-descending transaction entries for <20ms pagination/filtering."""
+    data = _get_df(df)
+    df_id = id(data)
+    row_count = len(data)
+
+    with _CACHE_LOCK:
+        if (
+            _TXN_RECORDS_CACHE["df_id"] == df_id
+            and _TXN_RECORDS_CACHE["count"] == row_count
+            and _TXN_RECORDS_CACHE["entries"]
+        ):
+            return _TXN_RECORDS_CACHE["entries"]
+
+    if data.empty:
+        return []
+
+    sorted_df = data.sort_values(by="timestamp", ascending=False) if "timestamp" in data.columns else data
+    raw_rows = sorted_df.to_dict("records")
+
+    entries: List[Dict[str, Any]] = []
+    for row in raw_rows:
+        record = {
+            "transaction_id": str(row.get("transaction_id", "")),
+            "timestamp": str(row.get("timestamp", "")),
+            "merchant_id": str(row.get("merchant_id", "")),
+            "customer_id": str(row.get("customer_id", "")),
+            "amount": round(float(row.get("amount", 0.0) or 0.0), 2),
+            "payment_method": str(row.get("payment_method", "")),
+            "payment_status": str(row.get("payment_status", "")),
+            "failure_reason": str(row.get("failure_reason") if pd.notna(row.get("failure_reason")) else "None"),
+            "device_type": str(row.get("device_type", "")),
+            "customer_type": str(row.get("customer_type", "")),
+            "product_category": str(row.get("product_category", "")),
+            "refund_status": str(row.get("refund_status", "NO_REFUND")),
+            "checkout_step_reached": str(row.get("checkout_step_reached", "")),
+        }
+        entries.append({
+            "record": record,
+            "status_u": record["payment_status"].upper(),
+            "refunded": record["refund_status"].upper() != "NO_REFUND",
+            "method_norm": _normalize_token(record["payment_method"]),
+            "device_u": record["device_type"].upper(),
+            "search_blob": " ".join((
+                record["transaction_id"],
+                record["merchant_id"],
+                record["customer_id"],
+                record["product_category"],
+                record["failure_reason"],
+            )).lower(),
+        })
+
+    if df is None:
+        with _CACHE_LOCK:
+            _TXN_RECORDS_CACHE["df_id"] = df_id
+            _TXN_RECORDS_CACHE["count"] = row_count
+            _TXN_RECORDS_CACHE["entries"] = entries
+
+    return entries
+
+
+def query_transactions(
+    df: Optional[pd.DataFrame] = None,
+    page: int = 1,
+    page_size: int = 25,
+    status: Optional[str] = None,
+    payment_method: Optional[str] = None,
+    gateway: Optional[str] = None,
+    device_type: Optional[str] = None,
+    search: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Filters and paginates transactions deterministically over cached dataset records."""
+    import math
+
+    entries = _get_cached_transaction_entries(df)
+
+    status_filter = status.strip().upper() if status and status.strip() else ""
+    if status_filter == "ALL":
+        status_filter = ""
+
+    raw_method = payment_method if (payment_method and payment_method.strip()) else gateway
+    method_filter = _normalize_token(raw_method)
+    if method_filter == "all":
+        method_filter = ""
+
+    device_filter = device_type.strip().upper() if device_type and device_type.strip() else ""
+    if device_filter == "ALL":
+        device_filter = ""
+
+    search_term = search.strip().lower() if search and search.strip() else ""
+
+    filtered: List[Dict[str, Any]] = []
+    for entry in entries:
+        if status_filter:
+            if status_filter == "REFUNDED":
+                if not entry["refunded"]:
+                    continue
+            elif entry["status_u"] != status_filter:
+                continue
+
+        if method_filter and entry["method_norm"] != method_filter:
+            continue
+
+        if device_filter:
+            if device_filter == "MOBILE":
+                if not entry["device_u"].startswith("MOBILE"):
+                    continue
+            elif entry["device_u"] != device_filter:
+                continue
+
+        if search_term and search_term not in entry["search_blob"]:
+            continue
+
+        filtered.append(entry["record"])
+
+    total = len(filtered)
+    total_pages = math.ceil(total / page_size) if total > 0 else 0
+    start_idx = (page - 1) * page_size
+    end_idx = start_idx + page_size
+    items = filtered[start_idx:end_idx] if start_idx < total else []
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+def get_analytics_breakdown(df: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
+    """Computes full deterministic chart & breakdown payloads consistent with overview KPIs."""
+    data = _get_df(df)
+    health = get_business_health_summary(data)
+    methods_raw = get_revenue_by_payment_method(data)
+    devices_raw = get_conversion_by_device(data)
+    failure_reasons = get_failure_reasons(data, limit=10)
+    category_raw = get_category_performance(data)
+    loss_breakdown = get_revenue_lost_by_failure(data)
+    monthly_raw = get_revenue_trend(df=data, frequency="M")
+
+    total_txns = int(health.get("total_transaction_attempts", len(data)))
+    success_txns = int(health.get("successful_transactions", 0))
+    failed_txns = int(health.get("failed_transactions", 0))
+    success_rate = float(health.get("payment_success_rate_pct", 0.0))
+    failure_rate = float(health.get("payment_failure_rate_pct", 0.0))
+    realized_rev = float(health.get("total_realized_revenue_inr", 0.0))
+    failed_val = float(health.get("gross_failed_value_inr", 0.0))
+    total_gross = round(realized_rev + failed_val, 2)
+    rec_opp = float(health.get("recoverable_opportunity_inr", 0.0))
+
+    dropped_count = int((data["payment_status"] == "DROPPED").sum()) if not data.empty else 0
+    explicit_failed_count = int((data["payment_status"] == "FAILED").sum()) if not data.empty else 0
+    submitted_count = max(0, total_txns - dropped_count)
+
+    funnel = [
+        {
+            "step": "Payment Initiated",
+            "count": total_txns,
+            "conversion_pct": 100.0 if total_txns > 0 else 0.0,
+            "drop_pct": 0.0,
+        },
+        {
+            "step": "Attempt Submitted",
+            "count": submitted_count,
+            "conversion_pct": round((submitted_count / total_txns) * 100, 2) if total_txns > 0 else 0.0,
+            "drop_pct": round((dropped_count / total_txns) * 100, 2) if total_txns > 0 else 0.0,
+        },
+        {
+            "step": "Completed Order",
+            "count": success_txns,
+            "conversion_pct": success_rate,
+            "drop_pct": round((explicit_failed_count / total_txns) * 100, 2) if total_txns > 0 else 0.0,
+        },
+    ]
+
+    # Device channel aggregation (exact match with get_overview_analytics)
+    mobile_sessions = 0
+    mobile_completed = 0
+    mobile_failed = 0
+    mobile_lost = 0.0
+    desktop_sessions = 0
+    desktop_completed = 0
+    desktop_failed = 0
+    desktop_lost = 0.0
+    device_details: List[Dict[str, Any]] = []
+
+    for dev_name, stats in devices_raw.items():
+        attempts = int(stats.get("total_attempts", 0))
+        succ = int(stats.get("successful_count", 0))
+        f_cnt = int(stats.get("failed_count", 0))
+        d_cnt = int(stats.get("dropped_count", 0))
+        lost_v = float(stats.get("lost_failed_value", 0.0))
+        rev_v = float(stats.get("realized_revenue", 0.0))
+
+        device_details.append({
+            "device": dev_name,
+            "total_attempts": attempts,
+            "successful_count": succ,
+            "failed_count": f_cnt,
+            "dropped_count": d_cnt,
+            "conversion_rate_pct": float(stats.get("conversion_rate_pct", 0.0)),
+            "failure_rate_pct": float(stats.get("failure_rate_pct", 0.0)),
+            "realized_revenue_inr": rev_v,
+            "lost_failed_value_inr": lost_v,
+        })
+
+        if "Mobile" in dev_name:
+            mobile_sessions += attempts
+            mobile_completed += succ
+            mobile_failed += f_cnt + d_cnt
+            mobile_lost = round(mobile_lost + lost_v, 2)
+        elif dev_name == "Desktop":
+            desktop_sessions += attempts
+            desktop_completed += succ
+            desktop_failed += f_cnt + d_cnt
+            desktop_lost = round(desktop_lost + lost_v, 2)
+
+    device_details.sort(key=lambda x: x["total_attempts"], reverse=True)
+    mobile_conv = round((mobile_completed / mobile_sessions) * 100, 2) if mobile_sessions > 0 else 0.0
+    mobile_fail = round((mobile_failed / mobile_sessions) * 100, 2) if mobile_sessions > 0 else 0.0
+    desktop_conv = round((desktop_completed / desktop_sessions) * 100, 2) if desktop_sessions > 0 else 0.0
+    desktop_fail = round((desktop_failed / desktop_sessions) * 100, 2) if desktop_sessions > 0 else 0.0
+    gap_pct = round(desktop_conv - mobile_conv, 2)
+
+    device_comparison = {
+        "mobile": {
+            "sessions": mobile_sessions,
+            "completed": mobile_completed,
+            "failed": mobile_failed,
+            "conversion_rate_pct": mobile_conv,
+            "failure_rate_pct": mobile_fail,
+            "lost_revenue_inr": mobile_lost,
+        },
+        "desktop": {
+            "sessions": desktop_sessions,
+            "completed": desktop_completed,
+            "failed": desktop_failed,
+            "conversion_rate_pct": desktop_conv,
+            "failure_rate_pct": desktop_fail,
+            "lost_revenue_inr": desktop_lost,
+        },
+        "mobile_conversion_rate_pct": mobile_conv,
+        "desktop_conversion_rate_pct": desktop_conv,
+        "mobile_desktop_gap_pct": gap_pct,
+        "lost_revenue_mobile_inr": mobile_lost,
+        "devices": device_details,
+    }
+
+    denom_attempts = max(1, total_txns)
+    payment_methods = sorted(
+        [
+            {
+                "method": m_name,
+                "total_attempts": int(stats["total_attempts"]),
+                "successful_transactions": int(stats["successful_transactions"]),
+                "failed_transactions": int(stats["failed_transactions"]),
+                "share_pct": round((int(stats["total_attempts"]) / denom_attempts) * 100, 1),
+                "success_rate_pct": float(stats["success_rate_pct"]),
+                "failure_rate_pct": round(100.0 - float(stats["success_rate_pct"]), 2),
+                "realized_revenue_inr": float(stats["realized_revenue"]),
+                "lost_inr": float(stats["lost_failed_value"]),
+            }
+            for m_name, stats in methods_raw.items()
+        ],
+        key=lambda x: x["total_attempts"],
+        reverse=True,
+    )
+
+    category_refunds = sorted(
+        [
+            {
+                "category": cat_name,
+                "total_attempts": int(stats["total_attempts"]),
+                "successful_orders": int(stats["successful_orders"]),
+                "refunded_orders_count": int(stats["refunded_orders_count"]),
+                "refund_rate_pct": float(stats["refund_rate_pct"]),
+                "gross_revenue_inr": float(stats["gross_revenue"]),
+                "refunded_amount_inr": float(stats["refunded_amount"]),
+                "net_revenue_inr": float(stats["net_revenue"]),
+            }
+            for cat_name, stats in category_raw.items()
+        ],
+        key=lambda x: x["refund_rate_pct"],
+        reverse=True,
+    )
+
+    daily_trend: List[Dict[str, Any]] = []
+    if not data.empty and "timestamp" in data.columns:
+        temp_df = data.copy()
+        temp_df["_dt"] = pd.to_datetime(temp_df["timestamp"], errors="coerce")
+        temp_df = temp_df.dropna(subset=["_dt"])
+        if not temp_df.empty:
+            temp_df["_day"] = temp_df["_dt"].dt.strftime("%Y-%m-%d")
+            for day_str, grp in temp_df.groupby("_day", sort=True):
+                d_total = len(grp)
+                succ_mask = grp["payment_status"] == "SUCCESS"
+                fail_mask = grp["payment_status"].isin(["FAILED", "DROPPED"])
+                d_succ = int(succ_mask.sum())
+                d_fail = int(fail_mask.sum())
+                d_rev = round(float(grp.loc[succ_mask, "amount"].sum()), 2)
+                d_lost = round(float(grp.loc[fail_mask, "amount"].sum()), 2)
+                daily_trend.append({
+                    "date": str(day_str),
+                    "total_attempts": d_total,
+                    "successful_transactions": d_succ,
+                    "failed_transactions": d_fail,
+                    "success_rate_pct": round((d_succ / d_total) * 100, 2) if d_total > 0 else 0.0,
+                    "realized_revenue_inr": d_rev,
+                    "lost_failed_revenue_inr": d_lost,
+                })
+
+    monthly_trend = [
+        {
+            "period": str(pt["period"]),
+            "gross_volume_inr": round(float(pt["realized_revenue"]) + float(pt["lost_failed_revenue"]), 2),
+            "realized_revenue_inr": float(pt["realized_revenue"]),
+            "recoverable_inr": round(float(pt["lost_failed_revenue"]) * 0.70, 2),
+            "success_rate_pct": float(pt["success_rate_pct"]),
+        }
+        for pt in monthly_raw
+    ]
+
+    return {
+        "summary": {
+            "total_transactions": total_txns,
+            "successful_transactions": success_txns,
+            "failed_transactions": failed_txns,
+            "dropped_transactions": dropped_count,
+            "overall_success_rate_pct": success_rate,
+            "overall_failure_rate_pct": failure_rate,
+            "total_gross_volume_inr": total_gross,
+            "realized_revenue_inr": realized_rev,
+            "gross_failed_value_inr": failed_val,
+            "recoverable_opportunity_inr": rec_opp,
+        },
+        "funnel": funnel,
+        "device_comparison": device_comparison,
+        "payment_methods": payment_methods,
+        "failure_reasons": failure_reasons,
+        "category_refunds": category_refunds,
+        "daily_trend": daily_trend[-30:],
+        "monthly_trend": monthly_trend,
+        "retry_recovery": {
+            "recoverable_technical_loss_inr": float(loss_breakdown.get("recoverable_technical_loss", 0.0)),
+            "non_recoverable_customer_loss_inr": float(loss_breakdown.get("non_recoverable_customer_loss", 0.0)),
+            "recoverable_opportunity_estimate_inr": float(loss_breakdown.get("recoverable_opportunity_estimate", 0.0)),
+            "total_failed_volume_inr": float(loss_breakdown.get("total_failed_volume", failed_val)),
+        },
     }

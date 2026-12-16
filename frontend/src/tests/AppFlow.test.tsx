@@ -72,10 +72,80 @@ describe('PayPilot Application End-to-End Screen Verification', () => {
     expect(screen.getAllByText('TXN_115000').length).toBeGreaterThan(0);
   });
 
-  it('2. Transactions Screen: Handles search, status filtering, and opens the Diagnostic Drawer', async () => {
+  it('2. Transactions Screen: Renders live CSV ledger, handles server search/filtering, error retry, and opens Drawer', async () => {
+    const sampleRow1 = {
+      transaction_id: 'TXN_115000',
+      timestamp: '2026-02-17 23:45:00',
+      merchant_id: 'mer_paypilot_01',
+      customer_id: 'CUST_00101',
+      amount: 4250.0,
+      payment_method: 'UPI',
+      payment_status: 'SUCCESS',
+      failure_reason: 'None',
+      device_type: 'Mobile_Android',
+      customer_type: 'RETURNING',
+      product_category: 'Electronics',
+      refund_status: 'NO_REFUND',
+      checkout_step_reached: 'PAYMENT_COMPLETED',
+    };
+    const sampleRow2 = {
+      transaction_id: 'TXN_114999',
+      timestamp: '2026-02-17 23:40:00',
+      merchant_id: 'mer_paypilot_01',
+      customer_id: 'CUST_00202',
+      amount: 8900.0,
+      payment_method: 'Netbanking',
+      payment_status: 'FAILED',
+      failure_reason: 'BANK_SERVER_TIMEOUT',
+      device_type: 'Desktop',
+      customer_type: 'NEW',
+      product_category: 'Fashion',
+      refund_status: 'NO_REFUND',
+      checkout_step_reached: 'PAYMENT_INITIATED',
+    };
+
+    vi.spyOn(apiClient, 'getOverviewAnalytics').mockResolvedValue({
+      summary: {
+        total_gross_volume_inr: 62747485.83,
+        realized_revenue_inr: 50092576.66,
+        gross_failed_value_inr: 12654909.17,
+        overall_success_rate_pct: 81.71,
+        recoverable_opportunity_inr: 3488251.64,
+        total_transactions: 15000,
+        successful_transactions: 12256,
+        failed_transactions: 2744,
+        mobile_conversion_rate_pct: 80.66,
+        desktop_conversion_rate_pct: 85.11,
+        mobile_desktop_gap_pct: 4.45,
+      },
+      monthly_trend: [],
+      payment_methods: [],
+      recent_transactions: [],
+      timestamp: '2026-12-16T12:00:00Z',
+    });
+
+    const getTxnsSpy = vi
+      .spyOn(apiClient, 'getTransactions')
+      .mockRejectedValueOnce(new Error('Transactions timeout'))
+      .mockResolvedValueOnce({
+        items: [sampleRow1, sampleRow2],
+        total: 15000,
+        page: 1,
+        page_size: 25,
+        total_pages: 600,
+        timestamp: '2026-12-16T12:00:00Z',
+      })
+      .mockResolvedValue({
+        items: [sampleRow2],
+        total: 1,
+        page: 1,
+        page_size: 25,
+        total_pages: 1,
+        timestamp: '2026-12-16T12:00:00Z',
+      });
+
     render(<App />);
 
-    // Navigate to Transactions tab using sidebar button
     const navButtons = screen.getAllByRole('button');
     const txnNavBtn = navButtons.find((b) => b.textContent?.includes('Transactions') && b.textContent?.includes('15k'));
     expect(txnNavBtn).toBeDefined();
@@ -83,32 +153,160 @@ describe('PayPilot Application End-to-End Screen Verification', () => {
 
     expect(screen.getByText('Transactions Ledger')).toBeInTheDocument();
 
-    // Search for a specific transaction
-    const searchInput = screen.getByPlaceholderText(/Search ID, customer, category.../i);
-    fireEvent.change(searchInput, { target: { value: 'Electronics' } });
+    // First call failed -> explicit error banner + Retry
+    await waitFor(() => {
+      expect(screen.getByText('Transactions ledger unavailable')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
-    // Verify filtered table shows electronics
-    expect(screen.getAllByText('txn_984729103841').length).toBeGreaterThan(0);
+    // Retried call succeeds and renders live rows
+    await waitFor(() => {
+      expect(screen.getByText('TXN_115000')).toBeInTheDocument();
+    });
+    expect(screen.getByText('TXN_114999')).toBeInTheDocument();
 
-    // Click on a transaction row to open the inspector drawer
-    const row = screen.getAllByText('txn_984729103841')[0];
-    fireEvent.click(row);
+    // Debounced search triggers server query
+    const searchInput = screen.getByPlaceholderText(/Search ID, customer, category, failure.../i);
+    fireEvent.change(searchInput, { target: { value: 'BANK_SERVER_TIMEOUT' } });
 
-    // Verify Drawer opens
+    await waitFor(() => {
+      expect(getTxnsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ search: 'BANK_SERVER_TIMEOUT', page: 1 }),
+        expect.anything()
+      );
+    });
+
+    // Click row to open Diagnostic Inspector Drawer
+    fireEvent.click(screen.getByText('TXN_114999'));
     await waitFor(() => {
       expect(screen.getByText('Transaction Diagnostic Inspector')).toBeInTheDocument();
       expect(screen.getByText('Checkout Funnel Lifecycle')).toBeInTheDocument();
       expect(screen.getByText('Raw Event Payload')).toBeInTheDocument();
     });
 
-    // Close drawer by pressing Escape
     fireEvent.keyDown(window, { key: 'Escape' });
   });
 
-  it('3. Analytics Screen: Renders Funnel Conversion steps, Mobile vs Desktop gap, and Failure Taxonomy', () => {
+  it('3. Analytics Screen: Renders live breakdown charts, handles error/retry, Funnel Conversion, Mobile vs Desktop gap, and Failure Taxonomy', async () => {
+    vi.spyOn(apiClient, 'getOverviewAnalytics').mockResolvedValue({
+      summary: {
+        total_gross_volume_inr: 62747485.83,
+        realized_revenue_inr: 50092576.66,
+        gross_failed_value_inr: 12654909.17,
+        overall_success_rate_pct: 81.71,
+        recoverable_opportunity_inr: 3488251.64,
+        total_transactions: 15000,
+        successful_transactions: 12256,
+        failed_transactions: 2744,
+        mobile_conversion_rate_pct: 80.66,
+        desktop_conversion_rate_pct: 85.11,
+        mobile_desktop_gap_pct: 4.45,
+      },
+      monthly_trend: [],
+      payment_methods: [],
+      recent_transactions: [],
+      timestamp: '2026-12-16T12:00:00Z',
+    });
+
+    vi.spyOn(apiClient, 'getAnalyticsBreakdown')
+      .mockRejectedValueOnce(new Error('Breakdown backend unreachable'))
+      .mockResolvedValue({
+        summary: {
+          total_transactions: 15000,
+          successful_transactions: 12256,
+          failed_transactions: 2744,
+          dropped_transactions: 573,
+          overall_success_rate_pct: 81.71,
+          overall_failure_rate_pct: 18.29,
+          total_gross_volume_inr: 62747485.83,
+          realized_revenue_inr: 50092576.66,
+          gross_failed_value_inr: 12654909.17,
+          recoverable_opportunity_inr: 3488251.64,
+        },
+        funnel: [
+          { step: 'Payment Initiated', count: 15000, conversion_pct: 100.0, drop_pct: 0.0 },
+          { step: 'Attempt Submitted', count: 14427, conversion_pct: 96.18, drop_pct: 3.82 },
+          { step: 'Completed Order', count: 12256, conversion_pct: 81.71, drop_pct: 14.47 },
+        ],
+        device_comparison: {
+          mobile: {
+            sessions: 11579,
+            completed: 9350,
+            failed: 2229,
+            conversion_rate_pct: 80.75,
+            failure_rate_pct: 19.25,
+            lost_revenue_inr: 10358638.58,
+          },
+          desktop: {
+            sessions: 2679,
+            completed: 2280,
+            failed: 399,
+            conversion_rate_pct: 85.11,
+            failure_rate_pct: 14.89,
+            lost_revenue_inr: 1800000.0,
+          },
+          mobile_conversion_rate_pct: 80.75,
+          desktop_conversion_rate_pct: 85.11,
+          mobile_desktop_gap_pct: 4.36,
+          lost_revenue_mobile_inr: 10358638.58,
+          devices: [],
+        },
+        payment_methods: [
+          {
+            method: 'UPI',
+            total_attempts: 7745,
+            successful_transactions: 6300,
+            failed_transactions: 1445,
+            share_pct: 51.6,
+            success_rate_pct: 81.34,
+            failure_rate_pct: 18.66,
+            realized_revenue_inr: 25000000,
+            lost_inr: 6500000,
+          },
+        ],
+        failure_reasons: [
+          {
+            failure_reason: 'BANK_SERVER_TIMEOUT',
+            count: 520,
+            share_of_failures_pct: 18.95,
+            lost_revenue_inr: 1850000,
+          },
+        ],
+        category_refunds: [
+          {
+            category: 'Fashion',
+            total_attempts: 4184,
+            successful_orders: 3400,
+            refunded_orders_count: 612,
+            refund_rate_pct: 18.0,
+            gross_revenue_inr: 14000000,
+            refunded_amount_inr: 1648780,
+            net_revenue_inr: 12351220,
+          },
+        ],
+        daily_trend: [
+          {
+            date: '2026-02-17',
+            total_attempts: 180,
+            successful_transactions: 150,
+            failed_transactions: 30,
+            success_rate_pct: 83.33,
+            realized_revenue_inr: 650000,
+            lost_failed_revenue_inr: 120000,
+          },
+        ],
+        monthly_trend: [],
+        retry_recovery: {
+          recoverable_technical_loss_inr: 4983216.63,
+          non_recoverable_customer_loss_inr: 7671692.54,
+          recoverable_opportunity_estimate_inr: 3488251.64,
+          total_failed_volume_inr: 12654909.17,
+        },
+        timestamp: '2026-12-16T12:00:00Z',
+      });
+
     render(<App />);
 
-    // Navigate to Analytics using sidebar button
     const navButtons = screen.getAllByRole('button');
     const analyticsNavBtn = navButtons.find((b) => b.textContent?.trim() === 'Analytics');
     expect(analyticsNavBtn).toBeDefined();
@@ -116,18 +314,27 @@ describe('PayPilot Application End-to-End Screen Verification', () => {
 
     expect(screen.getByText('Diagnostic Analytics Hub')).toBeInTheDocument();
 
-    // Key metrics
-    expect(screen.getByText('Funnel Conversion Rate')).toBeInTheDocument();
+    // First call failed -> explicit error + Retry
+    await waitFor(() => {
+      expect(screen.getByText('Analytics breakdown unavailable')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    // Key metrics & charts after live response
+    await waitFor(() => {
+      expect(screen.getByText('Funnel Conversion Rate')).toBeInTheDocument();
+    });
     expect(screen.getByText('Mobile vs Desktop Gap')).toBeInTheDocument();
     expect(screen.getByText('Checkout Conversion Funnel')).toBeInTheDocument();
     expect(screen.getByText('Device Channel Conversion Gap')).toBeInTheDocument();
+    expect(screen.getByText('Payment Method Decline & Share Comparison')).toBeInTheDocument();
     expect(screen.getByText('Top Payment Failure Reasons')).toBeInTheDocument();
     expect(screen.getByText('Product Category Refund Rates')).toBeInTheDocument();
+    expect(screen.getByText('BANK_SERVER_TIMEOUT')).toBeInTheDocument();
 
-    // Verify funnel steps
-    expect(screen.getByText('Cart View')).toBeInTheDocument();
-    expect(screen.getByText('Shipping Details')).toBeInTheDocument();
-    expect(screen.getByText('Payment Selection')).toBeInTheDocument();
+    // Verify real funnel steps
+    expect(screen.getByText('Payment Initiated')).toBeInTheDocument();
+    expect(screen.getByText('Attempt Submitted')).toBeInTheDocument();
     expect(screen.getByText('Completed Order')).toBeInTheDocument();
   });
 
