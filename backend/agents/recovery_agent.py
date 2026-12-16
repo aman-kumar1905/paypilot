@@ -70,7 +70,8 @@ Rules:
 
 6. Under EXECUTIVE RECOMMENDATION, provide 1-2 decisive sentences prioritizing P1 and P2 using their exact names and figures from the payload.
 
-7. Output ONLY the executive decision briefing. Do NOT output any thinking process, reasoning steps, calculations, preamble, conversational filler, or meta-commentary. Begin your response immediately with "BUSINESS DIAGNOSIS" and terminate immediately after the Executive Recommendation.
+7. Keep each bullet concise (<=20 words) so the entire 5-section briefing stays crisp, under 550 words, and fits cleanly without truncation.
+8. Output ONLY the executive decision briefing. Do NOT output any thinking process, reasoning steps, calculations, preamble, conversational filler, or meta-commentary. Begin your response immediately with "BUSINESS DIAGNOSIS" and terminate immediately after the Executive Recommendation.
 """
 
 FORBIDDEN_META_PHRASES = [
@@ -114,7 +115,7 @@ def _clean_llm_synthesis(text: str) -> str:
 
     # 3. Match standalone report header line (never match inside bullet lists or inline mentions)
     header_pattern = re.compile(
-        r"(?m)^(?:#{1,4}\s*)?(?:BUSINESS DIAGNOSIS|EXECUTIVE SUMMARY|EXECUTIVE BRIEFING)(?:\s*:|\s*[-=]{2,}|\s*$)",
+        r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?(?:BUSINESS DIAGNOSIS|EXECUTIVE SUMMARY|EXECUTIVE BRIEFING)(?:\*\*)?(?:\s*:|\s*[-=]{2,}|\s*$)",
         re.IGNORECASE,
     )
     match = header_pattern.search(cleaned)
@@ -131,20 +132,20 @@ def _clean_llm_synthesis(text: str) -> str:
             return ""
 
     # 5. Mandatory section structural validation (ALL 5 sections must be present)
-    has_diagnosis = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:BUSINESS DIAGNOSIS|EXECUTIVE SUMMARY|EXECUTIVE BRIEFING)", cleaned, re.IGNORECASE))
-    has_leaks = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:TOP REVENUE LEAKS|REVENUE LEAKS)", cleaned, re.IGNORECASE))
-    has_actions = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:PRIORITIZED ACTIONS|PRIORITIZED ACTION PLAN|PRIORITIZED ACTION)", cleaned, re.IGNORECASE))
-    has_upside = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:EXPECTED UPSIDE|EXPECTED REVENUE UPSIDE)", cleaned, re.IGNORECASE))
-    has_recommendation = bool(re.search(r"(?m)^(?:#{1,4}\s*)?EXECUTIVE RECOMMENDATION", cleaned, re.IGNORECASE))
+    has_diagnosis = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?(?:BUSINESS DIAGNOSIS|EXECUTIVE SUMMARY|EXECUTIVE BRIEFING)(?:\*\*)?\s*(?::|[-=]{2,}|$)", cleaned, re.IGNORECASE))
+    has_leaks = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?(?:TOP REVENUE LEAKS|REVENUE LEAKS)(?:\*\*)?\s*(?::|[-=]{2,}|$)", cleaned, re.IGNORECASE))
+    has_actions = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?(?:PRIORITIZED ACTIONS|PRIORITIZED ACTION PLAN|PRIORITIZED ACTION)(?:\*\*)?\s*(?::|[-=]{2,}|$)", cleaned, re.IGNORECASE))
+    has_upside = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?(?:EXPECTED UPSIDE|EXPECTED REVENUE UPSIDE)(?:\*\*)?\s*(?::|[-=]{2,}|$)", cleaned, re.IGNORECASE))
+    has_recommendation = bool(re.search(r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?EXECUTIVE RECOMMENDATION(?:\*\*)?\s*(?::|[-=]{2,}|$)", cleaned, re.IGNORECASE))
 
     if not (has_diagnosis and has_leaks and has_actions and has_upside and has_recommendation):
         return ""
 
     # 6. Action completeness: P1, P2, P3, P4 must all be present
-    has_p1 = bool(re.search(r"(?m)^\s*(?:P1\b|\[P1\]|P1\s*[-—:]|\*?\*?P1\*?\*?\s*[-—:])", cleaned))
-    has_p2 = bool(re.search(r"(?m)^\s*(?:P2\b|\[P2\]|P2\s*[-—:]|\*?\*?P2\*?\*?\s*[-—:])", cleaned))
-    has_p3 = bool(re.search(r"(?m)^\s*(?:P3\b|\[P3\]|P3\s*[-—:]|\*?\*?P3\*?\*?\s*[-—:])", cleaned))
-    has_p4 = bool(re.search(r"(?m)^\s*(?:P4\b|\[P4\]|P4\s*[-—:]|\*?\*?P4\*?\*?\s*[-—:])", cleaned))
+    has_p1 = bool(re.search(r"(?m)^\s*(?:[-•]\s*)?(?:\*\*|\[)?P1(?:\*\*|\])?\b", cleaned))
+    has_p2 = bool(re.search(r"(?m)^\s*(?:[-•]\s*)?(?:\*\*|\[)?P2(?:\*\*|\])?\b", cleaned))
+    has_p3 = bool(re.search(r"(?m)^\s*(?:[-•]\s*)?(?:\*\*|\[)?P3(?:\*\*|\])?\b", cleaned))
+    has_p4 = bool(re.search(r"(?m)^\s*(?:[-•]\s*)?(?:\*\*|\[)?P4(?:\*\*|\])?\b", cleaned))
 
     if not (has_p1 and has_p2 and has_p3 and has_p4):
         return ""
@@ -159,7 +160,7 @@ def _clean_llm_synthesis(text: str) -> str:
 
     # Extract EXECUTIVE RECOMMENDATION body
     rec_match = re.search(
-        r"(?m)^(?:#{1,4}\s*)?EXECUTIVE RECOMMENDATION(?:\s*[-=]+\s*|\s*:\s*|\s*\n+)(.+)$",
+        r"(?m)^(?:#{1,4}\s*)?(?:\*\*)?EXECUTIVE RECOMMENDATION(?:\*\*)?(?:\s*[-=]+\s*|\s*:\s*|\s*\n+)(.+)$",
         cleaned,
         re.IGNORECASE | re.DOTALL,
     )
@@ -752,8 +753,8 @@ def recovery_agent_node(state: PayPilotState) -> PayPilotState:
                     module_get_llm=get_llm,
                     messages=messages,
                     node_type="recovery",
-                    temperature=0.2,
-                    max_tokens=2048,
+                    temperature=0.1,
+                    max_tokens=900,
                 )
                 if llm_res is not None:
                     res, used_provider, _used_model = llm_res

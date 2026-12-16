@@ -128,8 +128,14 @@ export const IntelligencePage: React.FC = () => {
     signal: AbortSignal,
     startedAt: number
   ): Promise<JobResponse> => {
-    const POLL_INTERVAL_MS = 3000;
+    const FAST_POLL_INTERVAL_MS = 1000;
+    const STEADY_POLL_INTERVAL_MS = 2500;
+    const FAST_POLL_TICKS = 3;
     const MAX_POLL_TIMEOUT_MS = 120000;
+    let pollTick = 0;
+
+    const getPollIntervalMs = (tickIndex: number): number =>
+      tickIndex < FAST_POLL_TICKS ? FAST_POLL_INTERVAL_MS : STEADY_POLL_INTERVAL_MS;
 
     return new Promise((resolve, reject) => {
       const checkOnce = async () => {
@@ -143,6 +149,8 @@ export const IntelligencePage: React.FC = () => {
           reject(new Error('Investigation timed out after 120s while waiting for background job completion. Please retry.'));
           return;
         }
+
+        pollTick += 1;
 
         try {
           const updated = await apiClient.getJobStrict(jobId, signal);
@@ -160,12 +168,12 @@ export const IntelligencePage: React.FC = () => {
           }
 
           if (updated.status === 'running') {
-            setPollingStage(elapsed > 3500 ? 'Synthesizing' : 'Analyzing');
+            setPollingStage(elapsed > 2500 ? 'Synthesizing' : 'Analyzing');
           } else {
             setPollingStage('Queued');
           }
 
-          pollTimerRef.current = setTimeout(checkOnce, POLL_INTERVAL_MS);
+          pollTimerRef.current = setTimeout(checkOnce, getPollIntervalMs(pollTick));
         } catch (err: any) {
           if (signal.aborted || err?.name === 'AbortError') {
             reject(err);
@@ -181,7 +189,7 @@ export const IntelligencePage: React.FC = () => {
         }
       };
 
-      pollTimerRef.current = setTimeout(checkOnce, POLL_INTERVAL_MS);
+      pollTimerRef.current = setTimeout(checkOnce, getPollIntervalMs(pollTick));
     });
   };
 

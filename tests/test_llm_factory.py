@@ -66,19 +66,16 @@ def test_get_llm_info_never_exposes_secret_key(monkeypatch):
         assert "nvapi-secret-key" not in str(v)
 
 
-def test_supervisor_with_mocked_llm():
-    """Verify that supervisor node uses structured output from NVIDIA LLM when available."""
+def test_supervisor_heuristic_first_and_ambiguous_llm_fallback():
+    """Verify domain queries route via <1ms heuristic without calling LLM, while ambiguous queries invoke LLM."""
     mock_llm = MagicMock()
-    mock_structured = MagicMock()
-    mock_structured.invoke.return_value = SupervisorDecision(
-        intent="payment",
-        required_agents=["payment_agent"],
-        reasoning="Mocked NVIDIA LLM routing decision",
+    mock_llm.invoke.return_value = MagicMock(
+        content='{"intent": "revenue", "required_agents": ["revenue_agent", "payment_agent"], "reasoning": "Ambiguous LLM routing"}'
     )
-    mock_llm.with_structured_output.return_value = mock_structured
 
     with patch("backend.agents.supervisor.get_llm", return_value=mock_llm):
-        state: PayPilotState = {
+        # 1. Clear domain query -> heuristic-first, zero LLM calls
+        domain_state: PayPilotState = {
             "user_query": "Why are UPI transactions failing?",
             "intent": "",
             "required_agents": [],
@@ -90,29 +87,35 @@ def test_supervisor_with_mocked_llm():
             "final_answer": None,
             "errors": [],
         }
+        out_domain = supervisor_node(domain_state)
+        assert out_domain["intent"] == "payment"
+        assert out_domain["required_agents"] == ["payment_agent"]
+        assert mock_llm.invoke.call_count == 0
 
-        out_state = supervisor_node(state)
-        assert out_state["intent"] == "payment"
-        assert out_state["required_agents"] == ["payment_agent"]
+        # 2. Ambiguous query -> invokes LLM router
+        ambiguous_state: PayPilotState = {
+            "user_query": "Prepare the Q4 executive board briefing anomaly memo.",
+            "intent": "",
+            "required_agents": [],
+            "executed_agents": [],
+            "tool_results": {},
+            "evidence": {},
+            "analysis": {},
+            "recommendations": [],
+            "final_answer": None,
+            "errors": [],
+        }
+        out_ambiguous = supervisor_node(ambiguous_state)
+        assert mock_llm.invoke.call_count == 1
+        assert out_ambiguous["intent"] == "revenue"
+        assert out_ambiguous["required_agents"] == ["revenue_agent", "payment_agent"]
 
 
-def test_evidence_aggregator_with_mocked_llm():
-    """Verify that evidence aggregator node uses NVIDIA LLM synthesis when available."""
-    mock_llm = MagicMock()
-    mock_response = MagicMock()
-    expected_synthesis = (
-        "Executive Summary:\n"
-        "Total Revenue: INR 2,000,000.00. Payment Success Rate dropped to 74.2%.\n\n"
-        "Root-Cause Breakdown:\n"
-        "UPI timeouts on mobile devices caused INR 500,000.00 in failed transactions.\n\n"
-        "Prioritized Action Plan:\n"
-        "1. Deploy dynamic retry logic for UPI timeouts.\n"
-        "2. Optimize mobile checkout form flow."
-    )
-    mock_response.content = expected_synthesis
-    mock_llm.invoke.return_value = mock_response
+def test_evidence_aggregator_deterministic_zero_llm():
+    """Verify evidence aggregator merges specialist outputs deterministically without calling LLM."""
+    mock_get_llm = MagicMock(side_effect=AssertionError("Aggregator must not call LLM"))
 
-    with patch("backend.agents.aggregator.get_llm", return_value=mock_llm):
+    with patch("backend.agents.aggregator.get_llm", mock_get_llm):
         state: PayPilotState = {
             "user_query": "Why did revenue drop?",
             "intent": "revenue",
@@ -130,8 +133,11 @@ def test_evidence_aggregator_with_mocked_llm():
         }
 
         out_state = evidence_aggregator_node(state)
-        assert out_state["final_answer"] == expected_synthesis
+        assert mock_get_llm.call_count == 0
+        assert "2,000,000.00" in out_state["final_answer"]
+        assert "74.2%" in out_state["final_answer"]
         assert "revenue" in out_state["analysis"]["evidence_sections"]
+        assert out_state["analysis"]["key_facts"]["gross_failed_value_inr"] == 500000.0
 
 
 # ============================================================================
@@ -143,6 +149,7 @@ def test_failover_tier1_to_tier2_groq(monkeypatch):
     from fastapi.testclient import TestClient
     from backend.api.main import app
 
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "nvidia-nemotron,groq,gemini-flash")
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-primary-test-key-1234567890")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_secondary_test_key_1234567890")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTertiaryTestKey1234567890")
@@ -211,6 +218,7 @@ def test_failover_tier1_and_tier2_to_tier3_gemini(monkeypatch):
     from backend.agents.llm_factory import begin_llm_telemetry, end_llm_telemetry, get_llm_telemetry, invoke_with_failover
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "nvidia-nemotron,groq,gemini-flash")
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-primary-test-key-1234567890")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_secondary_test_key_1234567890")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTertiaryTestKey1234567890")
@@ -256,6 +264,7 @@ def test_all_configured_tiers_fail_returns_503(monkeypatch):
     from fastapi.testclient import TestClient
     from backend.api.main import app
 
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "nvidia-nemotron,groq,gemini-flash")
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-primary-test-key-1234567890")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_secondary_test_key_1234567890")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTertiaryTestKey1234567890")
@@ -308,6 +317,7 @@ def test_concurrent_telemetry_isolation(monkeypatch):
         finally:
             end_llm_telemetry(token)
 
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "nvidia-nemotron,groq,gemini-flash")
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-primary-test-key-1234567890")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_secondary_test_key_1234567890")
     monkeypatch.setenv("GEMINI_API_KEY", "")
@@ -327,4 +337,64 @@ def test_concurrent_telemetry_isolation(monkeypatch):
     assert t_failover["provider_used"] == "groq"
     assert t_failover["fallback_triggered"] is True
     assert t_failover["llm_latency_ms"] >= 15
+
+
+def test_default_speed_first_provider_order(monkeypatch):
+    """Default LLM_PROVIDER_ORDER resolves to speed-first order: groq -> gemini-flash -> nvidia-nemotron."""
+    from backend.agents.llm_factory import get_configured_provider_tiers, get_llm_provider_order
+
+    monkeypatch.delenv("LLM_PROVIDER_ORDER", raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-primary-test-key-1234567890")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_secondary_test_key_1234567890")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTertiaryTestKey1234567890")
+
+    assert get_llm_provider_order() == ["groq", "gemini-flash", "nvidia-nemotron"]
+    tiers = get_configured_provider_tiers()
+    assert [t.provider_id for t in tiers] == ["groq", "gemini-flash", "nvidia-nemotron"]
+    assert [t.tier_index for t in tiers] == [1, 2, 3]
+
+    info = get_llm_info()
+    assert info["active_provider"] == "groq"
+    assert info["configured_tiers"] == ["groq", "gemini-flash", "nvidia-nemotron"]
+
+
+def test_speed_first_failover_groq_to_gemini_to_nvidia(monkeypatch):
+    """In default speed-first order, Groq + Gemini failure fails over to NVIDIA Nemotron."""
+    from backend.agents.llm_factory import begin_llm_telemetry, end_llm_telemetry, get_llm_telemetry, invoke_with_failover
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    monkeypatch.delenv("LLM_PROVIDER_ORDER", raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-primary-test-key-1234567890")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_secondary_test_key_1234567890")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTertiaryTestKey1234567890")
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+
+    groq_client = MagicMock()
+    groq_client.invoke.side_effect = RuntimeError("HTTP 429 rate limited")
+
+    gemini_client = MagicMock()
+    gemini_client.invoke.side_effect = TimeoutError("Gemini timed out")
+
+    nvidia_client = MagicMock()
+    nvidia_client.invoke.return_value = MagicMock(content="nvidia_fallback_ok")
+
+    with patch("backend.agents.llm_factory._build_nvidia_client", return_value=nvidia_client), \
+         patch("backend.agents.llm_factory._build_openai_compat_client") as mock_compat:
+        mock_compat.side_effect = lambda provider_id, **_kwargs: groq_client if provider_id == "groq" else gemini_client
+
+        token = begin_llm_telemetry()
+        try:
+            res, provider_used, _ = invoke_with_failover(
+                messages=[SystemMessage(content="sys"), HumanMessage(content="user")],
+                node_type="recovery",
+                max_retries=0,
+            )
+            telemetry = get_llm_telemetry()
+            assert res.content == "nvidia_fallback_ok"
+            assert provider_used == "nvidia-nemotron"
+            assert telemetry["provider_used"] == "nvidia-nemotron"
+            assert telemetry["fallback_triggered"] is True
+            assert telemetry["failed_providers"] == ["groq", "gemini-flash"]
+        finally:
+            end_llm_telemetry(token)
 

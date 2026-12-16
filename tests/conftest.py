@@ -20,6 +20,7 @@ def isolate_test_environment(monkeypatch):
     monkeypatch.setenv("NVIDIA_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEY", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.delenv("LLM_PROVIDER_ORDER", raising=False)
     monkeypatch.delenv("NVIDIA_MODEL", raising=False)
     monkeypatch.delenv("SUPERVISOR_MODEL", raising=False)
     monkeypatch.delenv("AGGREGATOR_MODEL", raising=False)

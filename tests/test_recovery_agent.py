@@ -543,3 +543,31 @@ def test_estimated_recovery_exposes_two_distinct_labeled_definitions(sample_evid
     note_lower = recovery["note"].lower()
     assert "not confirmed" in note_lower or "not actual" in note_lower or "estimated" in note_lower
     assert "actual" in note_lower or "confirmed" in note_lower
+
+
+def test_recovery_agent_uses_crisp_token_budget_and_low_temperature(sample_evidence):
+    """Verifies recovery_agent calls invoke_agent_llm with max_tokens=900 and temperature=0.1."""
+    mock_get_llm = MagicMock(return_value=None)
+    state: PayPilotState = {
+        "user_query": "Quantify revenue at risk",
+        "intent": "revenue",
+        "required_agents": ["revenue_agent", "payment_agent"],
+        "executed_agents": ["revenue_agent", "payment_agent"],
+        "tool_results": {},
+        "evidence": sample_evidence,
+        "analysis": {"key_facts": {}},
+        "recommendations": [],
+        "recovery_actions": [],
+        "priority_actions": [],
+        "final_answer": None,
+        "errors": [],
+    }
+
+    with patch("backend.agents.recovery_agent.get_llm", mock_get_llm), \
+         patch("backend.agents.recovery_agent.invoke_agent_llm", return_value=None) as mock_invoke:
+        recovery_agent_node(state)
+        mock_invoke.assert_called_once()
+        kwargs = mock_invoke.call_args.kwargs
+        assert kwargs["node_type"] == "recovery"
+        assert kwargs["max_tokens"] == 900
+        assert kwargs["temperature"] == 0.1

@@ -61,12 +61,12 @@ def client():
 # Scenario 1: Supervisor LLM timeout
 # ============================================================================
 def test_scenario_1_supervisor_llm_timeout():
-    """Verify that a supervisor LLM timeout fails gracefully and falls back to deterministic heuristic routing."""
+    """Verify that a supervisor LLM timeout on an ambiguous query fails gracefully and falls back to deterministic heuristic routing."""
     mock_llm = MagicMock()
     mock_llm.invoke.side_effect = TimeoutError("Supervisor LLM connection timed out")
 
     state: PayPilotState = {
-        "user_query": "Why did my revenue decrease and what should I do?",
+        "user_query": "Prepare the Q4 executive board briefing memo.",
         "errors": [],
     }
 
@@ -86,13 +86,10 @@ def test_scenario_1_supervisor_llm_timeout():
 
 
 # ============================================================================
-# Scenario 2: Aggregator LLM timeout
+# Scenario 2: Aggregator deterministic synthesis (Zero-LLM)
 # ============================================================================
-def test_scenario_2_aggregator_llm_timeout():
-    """Verify that an aggregator LLM timeout fails gracefully and produces valid deterministic synthesis."""
-    mock_llm = MagicMock()
-    mock_llm.invoke.side_effect = TimeoutError("Aggregator LLM request timed out")
-
+def test_scenario_2_aggregator_deterministic_synthesis():
+    """Verify aggregator deterministically synthesizes specialist evidence with zero LLM calls."""
     state: PayPilotState = {
         "user_query": "Why did my revenue decrease?",
         "intent": "revenue",
@@ -116,7 +113,7 @@ def test_scenario_2_aggregator_llm_timeout():
         },
     }
 
-    with patch("backend.agents.aggregator.get_llm", return_value=mock_llm):
+    with patch("backend.agents.aggregator.get_llm", side_effect=AssertionError("Aggregator must not call LLM")):
         result_state = evidence_aggregator_node(state)
 
         assert "final_answer" in result_state
@@ -126,11 +123,6 @@ def test_scenario_2_aggregator_llm_timeout():
         assert "50,092,576.66" in result_state["final_answer"]
         assert "81.71%" in result_state["final_answer"]
         assert len(result_state.get("recommendations", [])) > 0
-
-        # Observability captured
-        snapshot = get_metrics_snapshot()
-        assert snapshot["llm"]["fallbacks"] >= 1
-        assert snapshot["errors"]["by_category"]["timeout"] >= 1
 
 
 # ============================================================================
@@ -251,14 +243,14 @@ def test_scenario_5_nvidia_api_returns_error():
     mock_llm.invoke.side_effect = RuntimeError("503 Service Unavailable: NVIDIA inference server overloaded")
 
     state: PayPilotState = {
-        "user_query": "Why is UPI payment failing?",
+        "user_query": "Prepare the Q4 executive board briefing memo.",
         "errors": [],
     }
 
     with patch("backend.agents.supervisor.get_llm", return_value=mock_llm):
         result_state = supervisor_node(state)
-        assert result_state["intent"] == "payment"
-        assert "payment_agent" in result_state["required_agents"]
+        assert result_state["intent"] == "revenue"
+        assert "revenue_agent" in result_state["required_agents"]
 
     snapshot = get_metrics_snapshot()
     assert snapshot["errors"]["by_category"]["provider_error"] >= 1

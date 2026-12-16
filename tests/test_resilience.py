@@ -176,11 +176,11 @@ def test_circuit_breaker_half_open_failure_re_trips_to_open():
 
 
 def test_supervisor_retry_and_circuit_breaker_resilience():
-    """Verifies supervisor node falls back immediately to heuristic routing when LLM times out."""
+    """Verifies supervisor falls back cleanly to heuristic sweep when LLM times out on an ambiguous query."""
     from backend.agents.supervisor import supervisor_node
     from backend.graph.state import PayPilotState
 
-    state: PayPilotState = {"user_query": "Why did my revenue decrease?"}
+    state: PayPilotState = {"user_query": "Prepare the Q4 executive board briefing memo."}
 
     # Simulate LLM failing with TimeoutError
     mock_llm = MagicMock()
@@ -196,14 +196,13 @@ def test_supervisor_retry_and_circuit_breaker_resilience():
 
 
 def test_supervisor_retries_transient_failure_before_falling_back():
-    """Regression test for LLM_MAX_RETRIES threading: a supervisor LLM call that fails once
-    with a transient error, then succeeds, must use the LLM's routing decision (not the
-    deterministic fallback), proving max_retries=0 is no longer hardcoded at the call site.
+    """Regression test for LLM_MAX_RETRIES threading on ambiguous queries: a supervisor LLM call
+    that fails once with a transient error, then succeeds, must use the LLM's routing decision.
     """
     from backend.agents.supervisor import supervisor_node
     from backend.graph.state import PayPilotState
 
-    state: PayPilotState = {"user_query": "Why is UPI failing?"}
+    state: PayPilotState = {"user_query": "Prepare the Q4 executive board briefing memo."}
 
     mock_llm = MagicMock()
     mock_llm.invoke.side_effect = [
@@ -219,26 +218,10 @@ def test_supervisor_retries_transient_failure_before_falling_back():
         assert res_state["required_agents"] == ["payment_agent"]
 
 
-def test_aggregator_retries_transient_failure_before_falling_back():
-    """Regression test: aggregator LLM synthesis retries a transient failure once before
-    falling back to the deterministic template, using LLM_MAX_RETRIES instead of 0."""
+def test_aggregator_deterministic_zero_llm_synthesis():
+    """Aggregator operates deterministically with zero LLM latency while preserving downstream contracts."""
     from backend.agents.aggregator import evidence_aggregator_node
     from backend.graph.state import PayPilotState
-
-    expected_synthesis = (
-        "Executive Summary:\n"
-        "Total Revenue: INR 2,000,000.00. Payment Success Rate dropped to 74.2%.\n\n"
-        "Root-Cause Breakdown:\n"
-        "UPI timeouts on mobile devices caused INR 500,000.00 in failed transactions.\n\n"
-        "Prioritized Action Plan:\n"
-        "1. Deploy dynamic retry logic for UPI timeouts.\n"
-        "2. Optimize mobile checkout form flow."
-    )
-    mock_llm = MagicMock()
-    mock_llm.invoke.side_effect = [
-        TimeoutError("Read timed out"),
-        MagicMock(content=expected_synthesis),
-    ]
 
     state: PayPilotState = {
         "user_query": "Why did revenue drop?",
@@ -255,11 +238,11 @@ def test_aggregator_retries_transient_failure_before_falling_back():
         "errors": [],
     }
 
-    with patch("backend.agents.aggregator.get_llm", return_value=mock_llm):
+    with patch("backend.agents.aggregator.get_llm", side_effect=AssertionError("Should not invoke LLM")):
         out_state = evidence_aggregator_node(state)
-
-        assert mock_llm.invoke.call_count == 2
-        assert out_state["final_answer"] == expected_synthesis
+        assert "2,000,000.00" in out_state["final_answer"]
+        assert "74.2%" in out_state["final_answer"]
+        assert out_state["analysis"]["key_facts"]["total_revenue_inr"] == 2000000.0
 
 
 def test_aggregator_partial_evidence_resilience():

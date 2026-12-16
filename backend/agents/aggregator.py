@@ -230,7 +230,7 @@ def _compact_evidence_for_prompt(evidence: Dict[str, Any]) -> Dict[str, Any]:
 
 @trace_span("agent.aggregator", component="aggregator")
 def evidence_aggregator_node(state: PayPilotState) -> PayPilotState:
-    """Consolidates evidence and produces executive synthesis via NVIDIA LLM (or deterministic fallback)."""
+    """Deterministically consolidates specialist evidence and builds structured synthesis (zero LLM latency)."""
     evidence = state.get("evidence", {}) or {}
     executed = state.get("executed_agents", []) or []
     query = state.get("user_query", "").strip()
@@ -259,6 +259,8 @@ def evidence_aggregator_node(state: PayPilotState) -> PayPilotState:
         pay = evidence["payment"]
         aggregated_summary["key_facts"]["payment_success_rate_pct"] = pay.get("overall_success_rate_pct")
         aggregated_summary["key_facts"]["highest_failure_method"] = pay.get("highest_failure_method")
+        if pay.get("gross_failed_value_inr") is not None:
+            aggregated_summary["key_facts"]["gross_failed_value_inr"] = pay.get("gross_failed_value_inr")
 
     if "checkout" in evidence and isinstance(evidence["checkout"], dict):
         chk = evidence["checkout"]
@@ -271,59 +273,12 @@ def evidence_aggregator_node(state: PayPilotState) -> PayPilotState:
 
     state["analysis"] = aggregated_summary
 
-    # 2. Generate LLM synthesis if available (with deterministic fallback)
-    import time
-    from backend.observability.metrics import record_llm_call, record_error
+    # 2. Zero-LLM deterministic synthesis (recovery_agent performs the single executive LLM call downstream)
+    det = _generate_deterministic_synthesis(query, evidence, executed)
+    state["final_answer"] = det["final_answer"]
+    state["recommendations"] = det["recommendations"]
 
-    synthesis_done = False
-
-    if evidence:
-        t_llm = time.perf_counter()
-        try:
-            compact_evidence = _compact_evidence_for_prompt(evidence)
-            prompt_content = (
-                f"Merchant Query: {query}\n\n"
-                f"Factual Numerical Evidence Gathered:\n{json.dumps(compact_evidence, indent=2, default=str)}\n\n"
-                f"Synthesize this evidence into an Executive Diagnosis and Action Plan for the merchant."
-            )
-            messages = [
-                SystemMessage(content=SYNTHESIS_SYSTEM_PROMPT),
-                HumanMessage(content=prompt_content),
-            ]
-            llm_res = invoke_agent_llm(
-                module_get_llm=get_llm,
-                messages=messages,
-                node_type="aggregator",
-                temperature=0.2,
-                max_tokens=2048,
-            )
-            if llm_res is not None:
-                res, used_provider, _used_model = llm_res
-                lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-                raw_text = getattr(res, "content", str(res)).strip()
-                text_answer = _clean_llm_synthesis(raw_text)
-                if text_answer:
-                    state["final_answer"] = text_answer
-                    synthesis_done = True
-                    logger.info(f"Generated executive synthesis using '{used_provider}'.")
-                else:
-                    record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
-        except AllLLMProvidersFailedError as e:
-            lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-            logger.warning(f"Aggregator all-provider notice ({type(e).__name__}), falling back to deterministic synthesis for intermediate summary.")
-        except Exception as e:
-            lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-            is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-            record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
-            record_error("timeout" if is_timeout else "provider_error")
-            logger.warning(f"Aggregator synthesis notice ({type(e).__name__}), falling back to deterministic synthesis.")
-
-    if not synthesis_done:
-        det = _generate_deterministic_synthesis(query, evidence, executed)
-        state["final_answer"] = det["final_answer"]
-        state["recommendations"] = det["recommendations"]
-
-    logger.info(f"Evidence aggregated successfully from agents: {executed}")
+    logger.info(f"Evidence aggregated deterministically from agents: {executed}")
     return state
 
 

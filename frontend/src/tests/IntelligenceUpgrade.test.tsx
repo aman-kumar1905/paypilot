@@ -232,6 +232,71 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
     unmount();
   }, 12000);
 
+  it('polls first 3 ticks at 1000ms then steps back to 2500ms', async () => {
+    vi.useFakeTimers();
+
+    const presetText = 'Break down UPI vs card failure patterns and immediate recovery actions.';
+    const completedPayload = makeAnalyzeResponse({ query: presetText });
+
+    vi.spyOn(apiClient, 'submitJob').mockResolvedValue({
+      job_id: 'job_cadence_456',
+      task_type: 'async_analysis',
+      client_id: 'merchant_enterprise_01',
+      role: 'analyst',
+      status: 'queued',
+      created_at: '2026-12-16T12:00:00Z',
+    });
+
+    const getJobSpy = vi
+      .spyOn(apiClient, 'getJobStrict')
+      .mockResolvedValueOnce({ job_id: 'job_cadence_456', task_type: 'async_analysis', client_id: 'm1', role: 'analyst', status: 'running', created_at: '2026-12-16T12:00:00Z' })
+      .mockResolvedValueOnce({ job_id: 'job_cadence_456', task_type: 'async_analysis', client_id: 'm1', role: 'analyst', status: 'running', created_at: '2026-12-16T12:00:00Z' })
+      .mockResolvedValueOnce({ job_id: 'job_cadence_456', task_type: 'async_analysis', client_id: 'm1', role: 'analyst', status: 'running', created_at: '2026-12-16T12:00:00Z' })
+      .mockResolvedValueOnce({
+        job_id: 'job_cadence_456',
+        task_type: 'async_analysis',
+        client_id: 'm1',
+        role: 'analyst',
+        status: 'completed',
+        created_at: '2026-12-16T12:00:00Z',
+        result: completedPayload as any,
+      });
+
+    const { unmount } = render(
+      <CurrencyProvider defaultCurrency="INR">
+        <IntelligencePage />
+      </CurrencyProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: presetText }));
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Ticks 1-3 fire at 1000ms intervals
+    for (let i = 1; i <= 3; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(getJobSpy).toHaveBeenCalledTimes(i);
+    }
+
+    // Tick 4 steps back to 2500ms (still 3 calls at +1500ms, completes at +2500ms)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(getJobSpy).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getJobSpy).toHaveBeenCalledTimes(4);
+    expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
+    unmount();
+  });
+
   it('caches sessionAuthUnavailable on 403 and only re-attempts /auth/session on 401', async () => {
     let sessionCallCount = 0;
     let protectedCallCount = 0;
@@ -340,9 +405,9 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
       await Promise.resolve();
     });
 
-    // First poll at 3000ms -> throws RateLimitError (5s backoff)
+    // First poll at 1000ms -> throws RateLimitError (5s backoff)
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3100);
+      await vi.advanceTimersByTimeAsync(1100);
     });
     expect(getJobSpy).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Analysis failed')).not.toBeInTheDocument();

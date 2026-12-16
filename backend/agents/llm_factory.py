@@ -1,9 +1,10 @@
 """Multi-Tier LLM Factory, Runtime Failover & Telemetry Module.
 
-Implements an ordered 3-tier LLM failover chain:
-  Tier 1 (Primary)  : NVIDIA Nemotron (NVIDIA_API_KEY)
-  Tier 2 (Secondary): Groq            (GROQ_API_KEY)
-  Tier 3 (Tertiary) : Google Gemini   (GEMINI_API_KEY)
+Implements a configurable ordered 3-tier LLM failover chain, defaulting to
+speed-first order via LLM_PROVIDER_ORDER:
+  Tier 1 (Primary)  : Groq            (GROQ_API_KEY)
+  Tier 2 (Secondary): Google Gemini   (GEMINI_API_KEY)
+  Tier 3 (Tertiary) : NVIDIA Nemotron (NVIDIA_API_KEY)
 
 Tracks concurrency-safe per-request telemetry via contextvars.ContextVar and
 falls back gracefully to deterministic mode only when zero tiers are configured.
@@ -21,6 +22,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from backend.config import (
     AGGREGATOR_MODEL,
+    DEFAULT_LLM_PROVIDER_ORDER,
     GEMINI_API_KEY,
     GEMINI_BASE_URL,
     GEMINI_MODEL,
@@ -28,6 +30,7 @@ from backend.config import (
     GROQ_BASE_URL,
     GROQ_MODEL,
     LLM_MAX_RETRIES,
+    LLM_PROVIDER_ORDER,
     LLM_REQUEST_TIMEOUT,
     NVIDIA_API_KEY,
     NVIDIA_BASE_URL,
@@ -236,6 +239,7 @@ def _build_nvidia_client(
             temperature=temperature,
             timeout=timeout_sec,
             max_tokens=max_tokens,
+            model_kwargs={"chat_template_kwargs": {"enable_thinking": False}},
         )
         logger.info(f"Initialized ChatNVIDIA with model '{model}'.")
         return _wrap_traced_llm(raw_llm, provider="nvidia-nemotron", model=model, node=node_type)
@@ -252,6 +256,7 @@ def _build_nvidia_client(
                 timeout=timeout_sec,
                 max_completion_tokens=max_tokens,
                 max_retries=0,
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
             )
             logger.info(f"Initialized ChatOpenAI with NVIDIA endpoint and model '{model}'.")
             return _wrap_traced_llm(raw_llm, provider="nvidia-nemotron", model=model, node=node_type)
@@ -273,6 +278,12 @@ def _build_openai_compat_client(
     try:
         from langchain_openai import ChatOpenAI
         from pydantic import SecretStr
+        extra_kwargs: Dict[str, Any] = {}
+        if provider_id == "groq":
+            extra_kwargs["reasoning_effort"] = "low"
+        elif provider_id == "gemini-flash":
+            extra_kwargs["reasoning_effort"] = "none"
+
         raw_llm = ChatOpenAI(
             model=model,
             api_key=SecretStr(api_key),
@@ -281,12 +292,39 @@ def _build_openai_compat_client(
             timeout=timeout_sec,
             max_completion_tokens=max_tokens,
             max_retries=0,
+            **extra_kwargs,
         )
         logger.info(f"Initialized {provider_id} ChatOpenAI client with model '{model}'.")
         return _wrap_traced_llm(raw_llm, provider=provider_id, model=model, node=node_type)
     except Exception as exc:
         logger.error(f"Failed to initialize {provider_id} LLM client: {type(exc).__name__}")
         return None
+
+
+_PROVIDER_ALIASES: Dict[str, str] = {
+    "groq": "groq",
+    "gemini": "gemini-flash",
+    "gemini-flash": "gemini-flash",
+    "google": "gemini-flash",
+    "nvidia": "nvidia-nemotron",
+    "nvidia-nemotron": "nvidia-nemotron",
+    "nemotron": "nvidia-nemotron",
+}
+
+
+def get_llm_provider_order() -> List[str]:
+    """Resolves the configured LLM failover chain from LLM_PROVIDER_ORDER (speed-first default)."""
+    raw_order = os.getenv("LLM_PROVIDER_ORDER", LLM_PROVIDER_ORDER or DEFAULT_LLM_PROVIDER_ORDER).strip()
+    ordered: List[str] = []
+    for token in raw_order.split(","):
+        norm = _PROVIDER_ALIASES.get(token.strip().lower())
+        if norm and norm not in ordered:
+            ordered.append(norm)
+        elif token.strip():
+            logger.warning(f"Ignoring unknown provider in LLM_PROVIDER_ORDER: '{token.strip()}'")
+    if not ordered:
+        return ["groq", "gemini-flash", "nvidia-nemotron"]
+    return ordered
 
 
 @dataclass(frozen=True)
@@ -307,79 +345,77 @@ def get_configured_provider_tiers(
     explicit_nvidia_key: Optional[str] = None,
     explicit_model: Optional[str] = None,
 ) -> List[ProviderTier]:
-    """Builds the ordered list of configured LLM tiers, skipping any with empty/placeholder keys."""
+    """Builds the ordered list of configured LLM tiers according to LLM_PROVIDER_ORDER."""
     tokens_limit = max_tokens or 2048
     timeout_sec = float(os.getenv("LLM_REQUEST_TIMEOUT", LLM_REQUEST_TIMEOUT))
+    provider_order = get_llm_provider_order()
     tiers: List[ProviderTier] = []
 
-    # Tier 1: NVIDIA Nemotron
     nv_key = explicit_nvidia_key.strip() if explicit_nvidia_key is not None else os.getenv("NVIDIA_API_KEY", NVIDIA_API_KEY or "").strip()
-    if is_valid_key(nv_key):
-        nv_model = _resolve_nvidia_model(node_type=node_type, explicit_model=explicit_model)
-        tiers.append(
-            ProviderTier(
-                tier_index=1,
-                provider_id="nvidia-nemotron",
-                model_name=nv_model,
-                api_key=nv_key,
-                build_client=lambda k=nv_key, m=nv_model: _build_nvidia_client(
-                    api_key=k,
-                    model=m,
-                    temperature=temperature,
-                    max_tokens=tokens_limit,
-                    timeout_sec=timeout_sec,
-                    node_type=node_type,
-                ),
-            )
-        )
-
-    # Tier 2: Groq
     gq_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY or "").strip()
-    if is_valid_key(gq_key):
-        gq_model = os.getenv("GROQ_MODEL", GROQ_MODEL or "openai/gpt-oss-120b").strip()
-        gq_base = os.getenv("GROQ_BASE_URL", GROQ_BASE_URL or "https://api.groq.com/openai/v1").strip()
-        tiers.append(
-            ProviderTier(
-                tier_index=2,
-                provider_id="groq",
-                model_name=gq_model,
-                api_key=gq_key,
-                build_client=lambda k=gq_key, m=gq_model, b=gq_base: _build_openai_compat_client(
-                    provider_id="groq",
-                    api_key=k,
-                    model=m,
-                    base_url=b,
-                    temperature=temperature,
-                    max_tokens=tokens_limit,
-                    timeout_sec=timeout_sec,
-                    node_type=node_type,
-                ),
-            )
-        )
-
-    # Tier 3: Google Gemini Flash
     gm_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY or "").strip()
-    if is_valid_key(gm_key):
-        gm_model = os.getenv("GEMINI_MODEL", GEMINI_MODEL or "gemini-2.5-flash").strip()
-        gm_base = os.getenv("GEMINI_BASE_URL", GEMINI_BASE_URL or "https://generativelanguage.googleapis.com/v1beta/openai/").strip()
-        tiers.append(
-            ProviderTier(
-                tier_index=3,
-                provider_id="gemini-flash",
-                model_name=gm_model,
-                api_key=gm_key,
-                build_client=lambda k=gm_key, m=gm_model, b=gm_base: _build_openai_compat_client(
-                    provider_id="gemini-flash",
-                    api_key=k,
-                    model=m,
-                    base_url=b,
-                    temperature=temperature,
-                    max_tokens=tokens_limit,
-                    timeout_sec=timeout_sec,
-                    node_type=node_type,
-                ),
+
+    for provider_id in provider_order:
+        if provider_id == "groq" and is_valid_key(gq_key):
+            gq_model = os.getenv("GROQ_MODEL", GROQ_MODEL or "openai/gpt-oss-120b").strip()
+            gq_base = os.getenv("GROQ_BASE_URL", GROQ_BASE_URL or "https://api.groq.com/openai/v1").strip()
+            tiers.append(
+                ProviderTier(
+                    tier_index=len(tiers) + 1,
+                    provider_id="groq",
+                    model_name=gq_model,
+                    api_key=gq_key,
+                    build_client=lambda k=gq_key, m=gq_model, b=gq_base: _build_openai_compat_client(
+                        provider_id="groq",
+                        api_key=k,
+                        model=m,
+                        base_url=b,
+                        temperature=temperature,
+                        max_tokens=tokens_limit,
+                        timeout_sec=timeout_sec,
+                        node_type=node_type,
+                    ),
+                )
             )
-        )
+        elif provider_id == "gemini-flash" and is_valid_key(gm_key):
+            gm_model = os.getenv("GEMINI_MODEL", GEMINI_MODEL or "gemini-2.5-flash").strip()
+            gm_base = os.getenv("GEMINI_BASE_URL", GEMINI_BASE_URL or "https://generativelanguage.googleapis.com/v1beta/openai/").strip()
+            tiers.append(
+                ProviderTier(
+                    tier_index=len(tiers) + 1,
+                    provider_id="gemini-flash",
+                    model_name=gm_model,
+                    api_key=gm_key,
+                    build_client=lambda k=gm_key, m=gm_model, b=gm_base: _build_openai_compat_client(
+                        provider_id="gemini-flash",
+                        api_key=k,
+                        model=m,
+                        base_url=b,
+                        temperature=temperature,
+                        max_tokens=tokens_limit,
+                        timeout_sec=timeout_sec,
+                        node_type=node_type,
+                    ),
+                )
+            )
+        elif provider_id == "nvidia-nemotron" and is_valid_key(nv_key):
+            nv_model = _resolve_nvidia_model(node_type=node_type, explicit_model=explicit_model)
+            tiers.append(
+                ProviderTier(
+                    tier_index=len(tiers) + 1,
+                    provider_id="nvidia-nemotron",
+                    model_name=nv_model,
+                    api_key=nv_key,
+                    build_client=lambda k=nv_key, m=nv_model: _build_nvidia_client(
+                        api_key=k,
+                        model=m,
+                        temperature=temperature,
+                        max_tokens=tokens_limit,
+                        timeout_sec=timeout_sec,
+                        node_type=node_type,
+                    ),
+                )
+            )
 
     return tiers
 
@@ -603,27 +639,22 @@ def get_llm_info() -> Dict[str, Any]:
     has_groq = is_valid_key(gq_key)
     has_gemini = is_valid_key(gm_key)
 
+    tiers = get_configured_provider_tiers(temperature=0.0)
+    configured_tiers = [t.provider_id for t in tiers]
     active_llm = get_llm(temperature=0.0)
-    configured_tiers: List[str] = []
-    if has_nvidia:
-        configured_tiers.append("nvidia-nemotron")
-    if has_groq:
-        configured_tiers.append("groq")
-    if has_gemini:
-        configured_tiers.append("gemini-flash")
 
-    if active_llm is not None and has_nvidia:
-        provider_name = "nvidia"
-        model_name = os.getenv("NVIDIA_MODEL", NVIDIA_MODEL or "nvidia/nemotron-3.5-lightning-30b-a3b")
-        status_reason = "NVIDIA Live LLM active"
-    elif active_llm is not None and has_groq:
-        provider_name = "groq"
-        model_name = os.getenv("GROQ_MODEL", GROQ_MODEL or "openai/gpt-oss-120b")
-        status_reason = "Groq Live LLM active (NVIDIA key absent)"
-    elif active_llm is not None and has_gemini:
-        provider_name = "gemini-flash"
-        model_name = os.getenv("GEMINI_MODEL", GEMINI_MODEL or "gemini-2.5-flash")
-        status_reason = "Gemini Flash Live LLM active (NVIDIA/Groq keys absent)"
+    if active_llm is not None and tiers:
+        top_tier = tiers[0]
+        if top_tier.provider_id == "nvidia-nemotron":
+            provider_name = "nvidia"
+            status_reason = "NVIDIA Live LLM active"
+        elif top_tier.provider_id == "groq":
+            provider_name = "groq"
+            status_reason = "Groq Live LLM active (Primary)"
+        else:
+            provider_name = "gemini-flash"
+            status_reason = "Gemini Flash Live LLM active"
+        model_name = top_tier.model_name
     else:
         provider_name = "deterministic_fallback"
         model_name = "none"
@@ -632,7 +663,8 @@ def get_llm_info() -> Dict[str, Any]:
     return {
         "provider": provider_name,
         "active_provider": provider_name,
-        "configured_provider": "nvidia",
+        "configured_provider": provider_name if provider_name != "deterministic_fallback" else "nvidia",
+        "provider_order": get_llm_provider_order(),
         "configured_tiers": configured_tiers,
         "model": model_name,
         "active_model": model_name,

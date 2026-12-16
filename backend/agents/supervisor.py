@@ -11,7 +11,7 @@ Uses NVIDIA LLMs for intelligent routing with a three-stage reliability architec
 import json
 import logging
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from backend.graph.state import PayPilotState, SupervisorDecision
@@ -52,65 +52,182 @@ Do NOT output any thinking process, reasoning steps, chain-of-thought, or preamb
 """
 
 
-def _rule_based_routing(query: str) -> SupervisorDecision:
-    """Stage 3: Deterministic heuristic routing fallback when NVIDIA LLM is unavailable."""
+def _classify_query_heuristic(query: str) -> Tuple[SupervisorDecision, bool]:
+    """Deterministic heuristic keyword/intent router with confidence flag.
+
+    Returns:
+        Tuple of (SupervisorDecision, is_high_confidence).
+        High-confidence domain queries bypass LLM routing for <1ms latency.
+    """
     q = query.lower()
 
     # What-if scenario queries
-    if any(k in q for k in ["what if", "what-if", "improve by", "uplift", "increase by", "simulate", "if we improve", "if payment success"]):
-        return SupervisorDecision(
-            intent="what_if",
-            required_agents=["revenue_agent", "payment_agent"],
-            reasoning="Deterministic rule: Query requests a scenario simulation or revenue recovery projection.",
+    if any(
+        k in q
+        for k in [
+            "what if",
+            "what-if",
+            "improve by",
+            "uplift",
+            "increase by",
+            "simulate",
+            "if we improve",
+            "if payment success",
+            "sensitivity",
+        ]
+    ):
+        return (
+            SupervisorDecision(
+                intent="what_if",
+                required_agents=["revenue_agent", "payment_agent"],
+                reasoning="Deterministic rule: Query requests a scenario simulation or revenue recovery projection.",
+            ),
+            True,
         )
 
     # Holistic revenue & recovery action prioritization inquiries
-    if any(k in q for k in [
-        "why did", "revenue decrease", "revenue drop", "revenue fall", "biggest leakage",
-        "what is happening", "what should i do", "what should the merchant", "audit", "prioritize",
-        "health", "recoverable opportunity", "total realized", "recovery priorities", "top 3 revenue",
-        "revenue recovery", "where am i losing",
-    ]):
-        return SupervisorDecision(
-            intent="revenue",
-            required_agents=["revenue_agent", "payment_agent", "checkout_agent", "customer_agent"],
-            reasoning="Deterministic rule: Holistic diagnosis requires cross-functional evidence from all specialist agents.",
+    if any(
+        k in q
+        for k in [
+            "why did",
+            "revenue decrease",
+            "revenue drop",
+            "revenue fall",
+            "biggest leakage",
+            "what is happening",
+            "what should i do",
+            "what should the merchant",
+            "audit",
+            "prioritize",
+            "health",
+            "recoverable opportunity",
+            "total realized",
+            "recovery priorities",
+            "top 3 revenue",
+            "revenue recovery",
+            "where am i losing",
+            "revenue at risk",
+            "root cause",
+            "root causes",
+            "revenue leak",
+            "revenue leakage",
+            "lost revenue",
+        ]
+    ):
+        return (
+            SupervisorDecision(
+                intent="revenue",
+                required_agents=["revenue_agent", "payment_agent", "checkout_agent", "customer_agent"],
+                reasoning="Deterministic rule: Holistic diagnosis requires cross-functional evidence from all specialist agents.",
+            ),
+            True,
         )
 
     # Customer cohorts, product categories, and refund queries
-    if any(k in q for k in ["customer", "cohort", "vip", "returning", "refund", "fashion", "category", "electronics"]):
-        return SupervisorDecision(
-            intent="customer",
-            required_agents=["customer_agent"],
-            reasoning="Deterministic rule: Query targets customer cohorts, product categories, or refund patterns.",
+    if any(
+        k in q
+        for k in [
+            "customer",
+            "cohort",
+            "vip",
+            "returning",
+            "refund",
+            "fashion",
+            "category",
+            "electronics",
+            "segment",
+            "segments",
+        ]
+    ):
+        return (
+            SupervisorDecision(
+                intent="customer",
+                required_agents=["customer_agent"],
+                reasoning="Deterministic rule: Query targets customer cohorts, product categories, or refund patterns.",
+            ),
+            True,
         )
 
-    # Specific payment methods and failure inquiries
-    if any(k in q for k in [
-        "payment method", "upi", "credit card", "card failure", "failure reason",
-        "failed transaction", "payment success", "gateway downtime", "failed payment",
-        "transaction value", "lost due to failed",
-    ]):
-        return SupervisorDecision(
-            intent="payment",
-            required_agents=["payment_agent"],
-            reasoning="Deterministic rule: Query specifically targets payment method and failure reason metrics.",
+    # Specific payment methods, gateway declines, retry recovery, and failure inquiries
+    if any(
+        k in q
+        for k in [
+            "payment method",
+            "payment failure",
+            "payment failures",
+            "upi",
+            "credit card",
+            "debit card",
+            "card failure",
+            "cards",
+            "netbanking",
+            "wallet",
+            "failure reason",
+            "failure pattern",
+            "failure rate",
+            "failed transaction",
+            "failed transactions",
+            "payment success",
+            "gateway",
+            "decline",
+            "declines",
+            "retry",
+            "failed payment",
+            "transaction value",
+            "lost due to failed",
+        ]
+    ):
+        return (
+            SupervisorDecision(
+                intent="payment",
+                required_agents=["payment_agent"],
+                reasoning="Deterministic rule: Query specifically targets payment method, gateway, retry, or failure reason metrics.",
+            ),
+            True,
         )
 
     # Device & checkout funnel conversion queries
-    if any(k in q for k in ["mobile", "android", "ios", "desktop", "device", "conversion", "funnel", "drop-off", "drop off", "checkout"]):
-        return SupervisorDecision(
-            intent="checkout",
-            required_agents=["checkout_agent"],
-            reasoning="Deterministic rule: Query targets device-level conversion and checkout funnel performance.",
+    if any(
+        k in q
+        for k in [
+            "mobile",
+            "android",
+            "ios",
+            "desktop",
+            "device",
+            "conversion",
+            "funnel",
+            "drop-off",
+            "drop off",
+            "drop-offs",
+            "drop offs",
+            "checkout",
+        ]
+    ):
+        return (
+            SupervisorDecision(
+                intent="checkout",
+                required_agents=["checkout_agent"],
+                reasoning="Deterministic rule: Query targets device-level conversion and checkout funnel performance.",
+            ),
+            True,
         )
 
-    # Default fallback
-    return SupervisorDecision(
-        intent="revenue",
-        required_agents=["revenue_agent", "payment_agent", "checkout_agent", "customer_agent"],
-        reasoning="Deterministic rule: General business health analysis requires complete diagnostic sweep.",
+    # Low-confidence ambiguous default
+    return (
+        SupervisorDecision(
+            intent="revenue",
+            required_agents=["revenue_agent", "payment_agent", "checkout_agent", "customer_agent"],
+            reasoning="Deterministic rule: General business health analysis requires complete diagnostic sweep.",
+        ),
+        False,
     )
+
+
+def _rule_based_routing(query: str) -> SupervisorDecision:
+    """Deterministic heuristic routing for clear domain queries and LLM fallback."""
+    decision, _ = _classify_query_heuristic(query)
+    return decision
 
 
 def _parse_llm_json_response(raw_text: str) -> Optional[SupervisorDecision]:
@@ -168,52 +285,59 @@ def supervisor_node(state: PayPilotState) -> PayPilotState:
         state["required_agents"] = []
         return state
 
-    decision: Optional[SupervisorDecision] = None
+    heuristic_decision, is_high_confidence = _classify_query_heuristic(query)
+    decision: Optional[SupervisorDecision] = heuristic_decision if is_high_confidence else None
 
-    t_llm = time.perf_counter()
-    try:
-        prompt_content = (
-            f"{SUPERVISOR_SYSTEM_PROMPT}\n\n"
-            f"Merchant Query: {query}\n\n"
-            f'Respond ONLY with valid JSON in this exact structure: {{"intent": "<category>", "required_agents": ["<agent_name>", ...]}}'
+    if decision is not None:
+        logger.info(
+            f"Supervisor heuristic-first routing succeeded (<1ms): "
+            f"intent='{decision.intent}', agents={decision.required_agents}"
         )
-        messages = [
-            SystemMessage(content="You are PayPilot's Supervisor Agent. Return only valid raw JSON without markdown wrapping."),
-            HumanMessage(content=prompt_content),
-        ]
-        llm_res = invoke_agent_llm(
-            module_get_llm=get_llm,
-            messages=messages,
-            node_type="supervisor",
-            temperature=0.0,
-            max_tokens=256,
-        )
-        if llm_res is not None:
-            raw_res, used_provider, _used_model = llm_res
+    else:
+        t_llm = time.perf_counter()
+        try:
+            prompt_content = (
+                f"{SUPERVISOR_SYSTEM_PROMPT}\n\n"
+                f"Merchant Query: {query}\n\n"
+                f'Respond ONLY with valid JSON in this exact structure: {{"intent": "<category>", "required_agents": ["<agent_name>", ...]}}'
+            )
+            messages = [
+                SystemMessage(content="You are PayPilot's Supervisor Agent. Return only valid raw JSON without markdown wrapping."),
+                HumanMessage(content=prompt_content),
+            ]
+            llm_res = invoke_agent_llm(
+                module_get_llm=get_llm,
+                messages=messages,
+                node_type="supervisor",
+                temperature=0.0,
+                max_tokens=256,
+            )
+            if llm_res is not None:
+                raw_res, used_provider, _used_model = llm_res
+                lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+                content = getattr(raw_res, "content", str(raw_res))
+                decision = _parse_llm_json_response(content)
+                if decision:
+                    logger.info(
+                        f"Supervisor LLM routing succeeded via '{used_provider}': "
+                        f"intent='{decision.intent}', agents={decision.required_agents}"
+                    )
+                else:
+                    record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
+                    record_error("routing_error")
+        except AllLLMProvidersFailedError:
+            raise
+        except Exception as e:
             lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-            content = getattr(raw_res, "content", str(raw_res))
-            decision = _parse_llm_json_response(content)
-            if decision:
-                logger.info(
-                    f"Supervisor LLM routing succeeded via '{used_provider}': "
-                    f"intent='{decision.intent}', agents={decision.required_agents}"
-                )
-            else:
-                record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
-                record_error("routing_error")
-    except AllLLMProvidersFailedError:
-        raise
-    except Exception as e:
-        lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-        is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-        record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
-        record_error("timeout" if is_timeout else "provider_error")
-        logger.warning(f"Supervisor LLM routing notice ({type(e).__name__}), falling back to deterministic heuristic.")
+            is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
+            record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
+            record_error("timeout" if is_timeout else "provider_error")
+            logger.warning(f"Supervisor LLM routing notice ({type(e).__name__}), falling back to deterministic heuristic.")
 
-    # Stage 3: Deterministic Heuristic Fallback
-    if decision is None:
-        decision = _rule_based_routing(query)
-        logger.info(f"Supervisor Stage 3 (Deterministic Heuristic) executed: {decision.intent}")
+        # Fallback to deterministic sweep if LLM router was unavailable or returned malformed output
+        if decision is None:
+            decision = heuristic_decision
+            logger.info(f"Supervisor deterministic fallback executed: {decision.intent}")
 
 
     # Update state

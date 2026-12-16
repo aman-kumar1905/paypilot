@@ -81,6 +81,8 @@ SECRET_CLASSIFICATIONS: Dict[str, SecretClassification] = {
     # Non-Secret Operational Configuration
     "env": SecretClassification.NON_SECRET,
     "llm_provider": SecretClassification.NON_SECRET,
+    "llm_provider_order": SecretClassification.NON_SECRET,
+    "LLM_PROVIDER_ORDER": SecretClassification.NON_SECRET,
     "nvidia_model": SecretClassification.NON_SECRET,
     "nvidia_base_url": SecretClassification.NON_SECRET,
     "fastapi_host": SecretClassification.NON_SECRET,
@@ -216,8 +218,9 @@ class PayPilotSettings:
     data_path: Path = field(default_factory=lambda: ROOT_DIR / "data" / "processed" / "merchant_transactions.csv")
     data_seed: int = 42
 
-    # LLM & Inference Engine (3-Tier Failover: NVIDIA Nemotron -> Groq -> Gemini Flash)
+    # LLM & Inference Engine (Speed-first 3-Tier Failover: Groq -> Gemini Flash -> NVIDIA Nemotron)
     llm_provider: str = "nvidia"
+    llm_provider_order: str = "groq,gemini-flash,nvidia-nemotron"
     nvidia_api_key: str = ""
     nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     supervisor_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -348,6 +351,7 @@ class PayPilotSettings:
             data_path=data_path,
             data_seed=int(os.getenv("DATA_SEED", "42")),
             llm_provider=os.getenv("LLM_PROVIDER", "nvidia").strip().lower(),
+            llm_provider_order=os.getenv("LLM_PROVIDER_ORDER", "groq,gemini-flash,nvidia-nemotron").strip(),
             nvidia_api_key=nv_key,
             nvidia_model=os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
             supervisor_model=os.getenv("SUPERVISOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
@@ -570,6 +574,7 @@ def override_settings(**kwargs) -> Generator[PayPilotSettings, None, None]:
         "data_path": current.data_path,
         "data_seed": current.data_seed,
         "llm_provider": current.llm_provider,
+        "llm_provider_order": current.llm_provider_order,
         "nvidia_api_key": current.nvidia_api_key,
         "nvidia_model": current.nvidia_model,
         "nvidia_base_url": current.nvidia_base_url,
@@ -659,6 +664,7 @@ def safe_config_snapshot(settings: Optional[PayPilotSettings] = None) -> Dict[st
         },
         "llm": {
             "provider": s.llm_provider,
+            "provider_order": s.llm_provider_order,
             "model": s.nvidia_model,
             "supervisor_model": s.supervisor_model,
             "aggregator_model": s.aggregator_model,
@@ -775,10 +781,12 @@ def validate_startup_config(settings: Optional[PayPilotSettings] = None) -> None
 # Constants reflecting current loaded settings
 DATA_PATH = ROOT_DIR / os.getenv("DATA_PATH", "data/processed/merchant_transactions.csv")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "nvidia").strip().lower()
+DEFAULT_LLM_PROVIDER_ORDER = "groq,gemini-flash,nvidia-nemotron"
+LLM_PROVIDER_ORDER = os.getenv("LLM_PROVIDER_ORDER", DEFAULT_LLM_PROVIDER_ORDER).strip()
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "").strip()
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 SUPERVISOR_MODEL = os.getenv("SUPERVISOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
-AGGREGATOR_MODEL = os.getenv("AGGREGATOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a12b").strip()
+AGGREGATOR_MODEL = os.getenv("AGGREGATOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 RECOVERY_MODEL = os.getenv("RECOVERY_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
