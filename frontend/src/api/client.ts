@@ -49,6 +49,17 @@ export const BASE_URL = getBaseUrl().replace(/\/+$/, '');
 let _sessionToken: string = '';
 let _sessionTokenExpiresAt: number = 0;
 let _sessionTokenPromise: Promise<void> | null = null;
+let _sessionAuthUnavailable: boolean = false;
+
+export class RateLimitError extends Error {
+  retryAfterSeconds: number;
+
+  constructor(message: string, retryAfterSeconds: number = 5) {
+    super(message);
+    this.name = 'RateLimitError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 /**
  * Acquires a session token from the backend. The backend verifies the
@@ -63,8 +74,20 @@ async function acquireSessionToken(): Promise<void> {
     });
     if (res.ok) {
       const data = await res.json();
-      _sessionToken = data.session_token || '';
-      _sessionTokenExpiresAt = Date.now() + (data.expires_in_seconds || 3600) * 1000 - 60_000; // Refresh 1 min early
+      const issuedToken = data.session_token || data.token || '';
+      if (data.auth_required === false || !issuedToken) {
+        // Unauthenticated local/dev mode — stop calling /api/v1/auth/session on every request
+        _sessionToken = '';
+        _sessionTokenExpiresAt = 0;
+        _sessionAuthUnavailable = true;
+      } else {
+        _sessionToken = issuedToken;
+        _sessionTokenExpiresAt = Date.now() + (data.expires_in_seconds || 3600) * 1000 - 60_000; // Refresh 1 min early
+        _sessionAuthUnavailable = false;
+      }
+    } else if (res.status === 403) {
+      // Server refused session issuance (e.g. unconfigured key) — avoid retry storm
+      _sessionAuthUnavailable = true;
     }
   } catch {
     // Session token acquisition failed (backend unreachable) — will fall back to
@@ -80,6 +103,9 @@ async function ensureSessionToken(): Promise<void> {
   // Skip if user has manually configured a key in Settings (takes priority)
   const manualKey = (typeof localStorage !== 'undefined' && localStorage.getItem('paypilot_api_key')) || '';
   if (manualKey) return;
+
+  // Skip repeated /auth/session calls if backend indicated auth/session is unavailable
+  if (_sessionAuthUnavailable) return;
 
   // Skip if token is still valid
   if (_sessionToken && Date.now() < _sessionTokenExpiresAt) return;
@@ -114,6 +140,38 @@ class PayPilotApiClient {
     }
 
     return headers;
+  }
+
+  /**
+   * Executes a protected API request and re-attempts session bootstrap once ONLY if
+   * the endpoint actually returns 401 Unauthorized (and no manual key is set).
+   */
+  private async fetchAuthenticated(
+    url: string,
+    init: RequestInit = {},
+    customHeaders?: Record<string, string>
+  ): Promise<Response> {
+    await ensureSessionToken();
+    let res = await fetch(url, {
+      ...init,
+      headers: this.getHeaders(customHeaders),
+    });
+
+    const manualKey = (typeof localStorage !== 'undefined' && localStorage.getItem('paypilot_api_key')) || '';
+    if (res.status === 401 && !manualKey) {
+      _sessionAuthUnavailable = false;
+      _sessionToken = '';
+      _sessionTokenExpiresAt = 0;
+      await ensureSessionToken();
+      if (_sessionToken) {
+        res = await fetch(url, {
+          ...init,
+          headers: this.getHeaders(customHeaders),
+        });
+      }
+    }
+
+    return res;
   }
 
   /**
@@ -191,10 +249,8 @@ class PayPilotApiClient {
    * analysis result (see IntelligencePage's error state handling).
    */
   async analyze(query: string, signal?: AbortSignal): Promise<AnalyzeResponse> {
-    await ensureSessionToken();
-    const res = await fetch(`${BASE_URL}/api/v1/analyze`, {
+    const res = await this.fetchAuthenticated(`${BASE_URL}/api/v1/analyze`, {
       method: 'POST',
-      headers: this.getHeaders(),
       body: JSON.stringify({ query: query.trim() }),
       signal,
     });
@@ -219,22 +275,24 @@ class PayPilotApiClient {
     metadata?: Record<string, any>,
     signal?: AbortSignal
   ) : Promise<JobResponse> {
-    await ensureSessionToken();
     const customHeaders: Record<string, string> = {};
     if (idempotencyKey) {
       customHeaders['Idempotency-Key'] = idempotencyKey;
     }
 
-    const res = await fetch(`${BASE_URL}/api/v1/jobs`, {
-      method: 'POST',
-      headers: this.getHeaders(customHeaders),
-      body: JSON.stringify({
-        query: query.trim(),
-        task_type: taskType,
-        ...(metadata ? { metadata } : {}),
-      }),
-      signal,
-    });
+    const res = await this.fetchAuthenticated(
+      `${BASE_URL}/api/v1/jobs`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          query: query.trim(),
+          task_type: taskType,
+          ...(metadata ? { metadata } : {}),
+        }),
+        signal,
+      },
+      customHeaders
+    );
 
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
@@ -346,13 +404,17 @@ class PayPilotApiClient {
 
   /**
    * Strict Background Job Polling Lookup (never falls back to mock data).
+   * Throws RateLimitError on HTTP 429 so the poll loop can back off and continue.
    */
   async getJobStrict(jobId: string, signal?: AbortSignal): Promise<JobResponse> {
-    await ensureSessionToken();
-    const res = await fetch(`${BASE_URL}/api/v1/jobs/${jobId}`, {
-      headers: this.getHeaders(),
+    const res = await this.fetchAuthenticated(`${BASE_URL}/api/v1/jobs/${jobId}`, {
       signal,
     });
+    if (res.status === 429) {
+      const rawRetry = Number(res.headers?.get?.('Retry-After'));
+      const retryAfterSec = Number.isFinite(rawRetry) && rawRetry > 0 ? rawRetry : 5;
+      throw new RateLimitError(`Polling rate-limited; retrying in ${retryAfterSec}s.`, retryAfterSec);
+    }
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
       throw new Error(errorData.detail || `Get job failed: ${res.status}`);
@@ -383,9 +445,7 @@ class PayPilotApiClient {
    * Live CSV Overview Analytics (requires analyst session or API key).
    */
   async getOverviewAnalytics(signal?: AbortSignal): Promise<OverviewAnalyticsResponse> {
-    await ensureSessionToken();
-    const res = await fetch(`${BASE_URL}/api/v1/analytics/overview`, {
-      headers: this.getHeaders(),
+    const res = await this.fetchAuthenticated(`${BASE_URL}/api/v1/analytics/overview`, {
       signal,
     });
     if (!res.ok) {
@@ -454,6 +514,7 @@ export function resetSessionToken(): void {
   _sessionToken = '';
   _sessionTokenExpiresAt = 0;
   _sessionTokenPromise = null;
+  _sessionAuthUnavailable = false;
 }
 
 export { ensureSessionToken };

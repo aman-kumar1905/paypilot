@@ -5,7 +5,7 @@ import { CurrencyProvider } from '../context/CurrencyContext';
 import { AuthProvider, useAuth } from '../context/AuthContext';
 import { SLOProvider, useSLO } from '../context/SLOContext';
 import { BackendWarmupBanner } from '../components/layout/BackendWarmupBanner';
-import { apiClient } from '../api/client';
+import { apiClient, RateLimitError, resetSessionToken } from '../api/client';
 import { AnalyzeResponse } from '../types/api';
 
 const makeAnalyzeResponse = (overrides: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
@@ -69,6 +69,8 @@ const makeAnalyzeResponse = (overrides: Partial<AnalyzeResponse> = {}): AnalyzeR
 describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async Polling & Cold-Start Banner', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetSessionToken();
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -223,11 +225,134 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
       () => {
         expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
       },
-      { timeout: 6000 }
+      { timeout: 10000 }
     );
 
     expect(getJobSpy).toHaveBeenCalledWith('job_poll_123', expect.any(AbortSignal));
     unmount();
+  }, 12000);
+
+  it('caches sessionAuthUnavailable on 403 and only re-attempts /auth/session on 401', async () => {
+    let sessionCallCount = 0;
+    let protectedCallCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/auth/session')) {
+        sessionCallCount += 1;
+        if (sessionCallCount === 1) {
+          return new Response(JSON.stringify({ detail: 'Unavailable' }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ session_token: 'pps_recovered_token', expires_in_seconds: 3600 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/api/v1/analytics/overview')) {
+        protectedCallCount += 1;
+        // 3rd protected call returns 401 to trigger single session re-bootstrap
+        if (protectedCallCount === 3) {
+          return new Response(JSON.stringify({ detail: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            summary: {
+              total_gross_volume_inr: 100,
+              realized_revenue_inr: 90,
+              gross_failed_value_inr: 10,
+              overall_success_rate_pct: 90,
+              recoverable_opportunity_inr: 5,
+              total_transactions: 10,
+              successful_transactions: 9,
+              failed_transactions: 1,
+              mobile_conversion_rate_pct: 80,
+              desktop_conversion_rate_pct: 85,
+              mobile_desktop_gap_pct: 5,
+            },
+            monthly_trend: [],
+            payment_methods: [],
+            recent_transactions: [],
+            timestamp: '2026-12-16T12:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response('{}', { status: 404 });
+    });
+
+    // Call 1: hits /auth/session -> 403 -> caches unavailable -> overview succeeds (no auth)
+    await apiClient.getOverviewAnalytics();
+    // Call 2: must NOT hit /auth/session again
+    await apiClient.getOverviewAnalytics();
+    expect(sessionCallCount).toBe(1);
+
+    // Call 3: returns 401 -> re-attempts /auth/session once -> retries overview with token -> succeeds
+    await apiClient.getOverviewAnalytics();
+    expect(sessionCallCount).toBe(2);
+    expect(protectedCallCount).toBe(4);
+  });
+
+  it('backs off on HTTP 429 during job polling and completes without aborting', async () => {
+    vi.useFakeTimers();
+    const completedPayload = makeAnalyzeResponse({ query: '429 backoff test' });
+
+    vi.spyOn(apiClient, 'submitJob').mockResolvedValue({
+      job_id: 'job_429_test',
+      task_type: 'async_analysis',
+      client_id: 'merchant_enterprise_01',
+      role: 'analyst',
+      status: 'queued',
+      created_at: '2026-12-16T12:00:00Z',
+    });
+
+    const getJobSpy = vi
+      .spyOn(apiClient, 'getJobStrict')
+      .mockRejectedValueOnce(new RateLimitError('Rate limited', 5))
+      .mockResolvedValueOnce({
+        job_id: 'job_429_test',
+        task_type: 'async_analysis',
+        client_id: 'merchant_enterprise_01',
+        role: 'analyst',
+        status: 'completed',
+        created_at: '2026-12-16T12:00:00Z',
+        duration_ms: 300,
+        result: completedPayload as any,
+      });
+
+    render(
+      <CurrencyProvider defaultCurrency="INR">
+        <IntelligencePage />
+      </CurrencyProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Execute Multi-Agent Pipeline/i }));
+
+    // Flush submitJob promise
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // First poll at 3000ms -> throws RateLimitError (5s backoff)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(getJobSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Analysis failed')).not.toBeInTheDocument();
+
+    // Advance 5000ms backoff -> second poll succeeds and completes
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(getJobSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
   });
 
   it('AuthContext defaults to analyst and SLOProvider skips /admin/slo with isAdminRestricted=true', async () => {

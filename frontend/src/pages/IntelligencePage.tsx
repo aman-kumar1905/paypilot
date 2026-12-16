@@ -16,7 +16,7 @@ import { Card } from '../components/common/Card';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import { FormattedCurrency } from '../components/common/FormattedCurrency';
-import { apiClient } from '../api/client';
+import { apiClient, RateLimitError } from '../api/client';
 import { AnalyzeResponse, JobResponse, PrioritizedActionItem } from '../types/api';
 
 const formatLlmLatency = (ms?: number | null): string => {
@@ -128,7 +128,7 @@ export const IntelligencePage: React.FC = () => {
     signal: AbortSignal,
     startedAt: number
   ): Promise<JobResponse> => {
-    const POLL_INTERVAL_MS = 2000;
+    const POLL_INTERVAL_MS = 3000;
     const MAX_POLL_TIMEOUT_MS = 120000;
 
     return new Promise((resolve, reject) => {
@@ -169,6 +169,12 @@ export const IntelligencePage: React.FC = () => {
         } catch (err: any) {
           if (signal.aborted || err?.name === 'AbortError') {
             reject(err);
+            return;
+          }
+          if (err instanceof RateLimitError || err?.name === 'RateLimitError') {
+            const retryAfterSec = Number(err?.retryAfterSeconds) || 5;
+            const backoffMs = Math.max(5000, retryAfterSec * 1000);
+            pollTimerRef.current = setTimeout(checkOnce, backoffMs);
             return;
           }
           reject(err);

@@ -189,7 +189,7 @@ async def acquire_session_token(
     2. The token it issues grants analyst-level access only (never admin)
     3. Tokens are short-lived (default 1 hour TTL)
     """
-    from backend.config import CORS_ALLOWED_ORIGINS
+    from backend.config import CORS_ALLOWED_ORIGINS, get_paypilot_api_key, is_auth_required
     from backend.security.session import create_session_token, SESSION_TOKEN_TTL_SECONDS
 
     # Extract origin from the request
@@ -209,6 +209,17 @@ async def acquire_session_token(
             detail="Origin not in allowed origins list.",
         )
 
+    # In local dev / unconfigured-key mode (REQUIRE_AUTH=false and no PAYPILOT_API_KEY),
+    # return 200 OK instead of 403 so the static frontend never logs console 403 errors.
+    if not is_auth_required() and not get_paypilot_api_key():
+        return {
+            "session_token": None,
+            "token": None,
+            "role": "analyst",
+            "granted_role": "analyst",
+            "auth_required": False,
+        }
+
     token = create_session_token(origin)
     if not token:
         raise HTTPException(
@@ -218,9 +229,12 @@ async def acquire_session_token(
 
     return {
         "session_token": token,
+        "token": token,
         "token_type": "Bearer",
         "expires_in_seconds": SESSION_TOKEN_TTL_SECONDS,
+        "role": "analyst",
         "granted_role": "analyst",
+        "auth_required": True,
     }
 
 

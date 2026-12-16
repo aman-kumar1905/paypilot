@@ -36,6 +36,10 @@ EXEMPT_RATE_LIMIT_PATHS = (
 # tokens (each hashing to a distinct rate-limit bucket) to sidestep the analyze/job limits.
 SESSION_TOKEN_RATE_LIMIT_PER_MINUTE = 10
 
+# Higher per-minute allowance for read-only job status polling (GET /api/v1/jobs/{job_id})
+# so multi-agent runs and back-to-back presets never hit 429 while polling.
+JOB_POLL_RATE_LIMIT_PER_MINUTE = 120
+
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Injects standard production API security headers into all responses."""
@@ -96,10 +100,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         limiter = get_rate_limiter()
         def_limit = getattr(limiter, "default_limit", 60)
         def_window = getattr(limiter, "default_window", 60)
+        bucket_key = client_key
 
         if path == "/api/v1/analyze":
             cfg_limit = get_analyze_rate_limit_per_minute()
             limit = min(cfg_limit, def_limit)
+            window = def_window
+        elif request.method == "GET" and path.startswith("/api/v1/jobs/"):
+            bucket_key = f"{client_key}:job_poll"
+            limit = 0 if def_limit == 0 else JOB_POLL_RATE_LIMIT_PER_MINUTE
             window = def_window
         elif path.startswith("/api/v1/jobs"):
             cfg_limit = get_job_rate_limit_per_minute()
@@ -113,7 +122,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             window = None
 
         allowed, retry_after = limiter.is_allowed(
-            client_id=client_key,
+            client_id=bucket_key,
             limit=limit,
             window=window,
         )

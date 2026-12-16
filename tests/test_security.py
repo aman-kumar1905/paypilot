@@ -395,3 +395,28 @@ def test_session_token_endpoint_is_rate_limited(client):
     ]
     assert any(r.status_code == 429 for r in responses)
 
+
+def test_session_endpoint_returns_200_in_unauthenticated_dev_mode(client, monkeypatch):
+    """When REQUIRE_AUTH=false and PAYPILOT_API_KEY is unset, /api/v1/auth/session returns 200 with auth_required=false."""
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
+    monkeypatch.setenv("PAYPILOT_API_KEY", "")
+    monkeypatch.setenv("PAYPILOT_ADMIN_KEY", "")
+
+    response = client.post("/api/v1/auth/session", headers={"Origin": SESSION_ORIGIN})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["token"] is None
+    assert data["session_token"] is None
+    assert data["role"] == "analyst"
+    assert data["auth_required"] is False
+
+
+def test_session_endpoint_still_returns_403_when_auth_required_without_key(client, monkeypatch):
+    """When REQUIRE_AUTH=true and PAYPILOT_API_KEY is unset, /api/v1/auth/session still returns 403."""
+    monkeypatch.setenv("REQUIRE_AUTH", "true")
+    monkeypatch.setenv("PAYPILOT_API_KEY", "")
+    monkeypatch.setenv("PAYPILOT_ADMIN_KEY", "")
+
+    response = client.post("/api/v1/auth/session", headers={"Origin": SESSION_ORIGIN})
+    assert response.status_code == 403
+

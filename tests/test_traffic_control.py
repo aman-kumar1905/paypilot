@@ -264,4 +264,31 @@ class TestTrafficSecurityAndFallback:
         assert allowed_count == 8, f"Expected exactly 8 allowed, got {allowed_count}"
         assert rejected_count == 12, f"Expected exactly 12 rejected, got {rejected_count}"
 
+    def test_job_status_polling_has_higher_allowance_and_isolated_bucket(self):
+        """GET /api/v1/jobs/{job_id} polling allows >30/min (120/60s) and does not exhaust POST /api/v1/jobs."""
+        client = TestClient(app)
+        headers = {"X-API-Key": "test-poll-allowance-key"}
+
+        with override_settings(job_rate_limit_per_minute=2):
+            submit_res = client.post(
+                "/api/v1/jobs",
+                json={"query": "Poll allowance test", "task_type": "merchant_diagnostic"},
+                headers=headers,
+            )
+            assert submit_res.status_code == 202
+            job_id = submit_res.json()["job_id"]
+
+            # 35 consecutive GET polls must all succeed (well above 30/min submit cap)
+            for _ in range(35):
+                poll_res = client.get(f"/api/v1/jobs/{job_id}", headers=headers)
+                assert poll_res.status_code == 200
+
+            # Second POST /api/v1/jobs is still permitted (polling did not consume POST quota)
+            submit_res_2 = client.post(
+                "/api/v1/jobs",
+                json={"query": "Poll allowance test 2", "task_type": "merchant_diagnostic"},
+                headers=headers,
+            )
+            assert submit_res_2.status_code == 202
+
 
