@@ -17,7 +17,27 @@ import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import { FormattedCurrency } from '../components/common/FormattedCurrency';
 import { apiClient, RateLimitError } from '../api/client';
-import { AnalyzeResponse, JobResponse, PrioritizedActionItem } from '../types/api';
+import {
+  AnalyzeResponse,
+  JobResponse,
+  PipelineStageKey,
+  PrioritizedActionItem,
+  StreamStepEvent,
+} from '../types/api';
+
+type PipelineStepUIState = {
+  key: PipelineStageKey;
+  label: string;
+  status: 'pending' | 'running' | 'streaming' | 'completed';
+  durationMs?: number;
+};
+
+const createInitialPipelineSteps = (): PipelineStepUIState[] => [
+  { key: 'supervisor', label: 'Supervisor', status: 'running' },
+  { key: 'specialists', label: '4 Pandas Specialists', status: 'pending' },
+  { key: 'aggregator', label: 'Aggregator', status: 'pending' },
+  { key: 'recovery', label: 'Recovery Synthesis', status: 'pending' },
+];
 
 const formatLlmLatency = (ms?: number | null): string => {
   if (ms == null || Number.isNaN(ms)) return '—';
@@ -88,9 +108,11 @@ const renderFormattedBrief = (rawText: string) => {
 
 export const IntelligencePage: React.FC = () => {
   const [query, setQuery] = useState('Analyze top payment failure root causes and quantify revenue at risk.');
-  const [executionMode, setExecutionMode] = useState<'sync' | 'async'>('async');
+  const [executionMode, setExecutionMode] = useState<'stream' | 'sync' | 'async'>('stream');
   const [isLoading, setIsLoading] = useState(false);
   const [pollingStage, setPollingStage] = useState<'Queued' | 'Analyzing' | 'Synthesizing' | null>(null);
+  const [pipelineSteps, setPipelineSteps] = useState<PipelineStepUIState[] | null>(null);
+  const [streamedBrief, setStreamedBrief] = useState('');
   // Intentionally starts empty — no fake analysis is ever pre-seeded. A real result only
   // appears here after a successful backend response (see handleRunAnalysis).
   const [analysisResult, setAnalysisResult] = useState<AnalyzeResponse | null>(null);
@@ -209,34 +231,97 @@ export const IntelligencePage: React.FC = () => {
 
     setIsLoading(true);
     setAnalysisError(null);
+    setAnalysisResult(null);
+    setStreamedBrief('');
+    setPipelineSteps(createInitialPipelineSteps());
     setPollingStage(executionMode === 'async' ? 'Queued' : null);
 
+    const applyStreamStep = (evt: StreamStepEvent) => {
+      if (!isMountedRef.current || controller.signal.aborted) return;
+      setPipelineSteps((prev) => {
+        const current = prev || createInitialPipelineSteps();
+        const order: PipelineStageKey[] = ['supervisor', 'specialists', 'aggregator', 'recovery'];
+        const idx = order.indexOf(evt.stage);
+        return current.map((step, sIdx) => {
+          if (step.key === evt.stage) {
+            return {
+              ...step,
+              status: evt.status === 'streaming' ? 'streaming' : 'completed',
+              durationMs: evt.duration_ms ?? step.durationMs,
+            };
+          }
+          if (evt.status === 'completed' && idx !== -1 && sIdx === idx + 1 && step.status === 'pending') {
+            return { ...step, status: 'running' };
+          }
+          return step;
+        });
+      });
+    };
+
+    const runAsyncJobFallback = async () => {
+      setPollingStage('Queued');
+      const idempotencyKey = `idemp_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+      const startedAt = Date.now();
+      const job = await apiClient.submitJob(targetQuery, idempotencyKey, 'async_analysis', undefined, controller.signal);
+      if (!isMountedRef.current || controller.signal.aborted) return;
+
+      setJobs((prev) => [job, ...prev]);
+
+      let finalJob = job;
+      if (job.status !== 'completed' && job.status !== 'failed' && job.status !== 'cancelled') {
+        setPollingStage(job.status === 'running' ? 'Analyzing' : 'Queued');
+        finalJob = await pollJobUntilTerminal(job.job_id, controller.signal, startedAt);
+      }
+
+      if (!isMountedRef.current || controller.signal.aborted) return;
+
+      if (finalJob.result) {
+        setAnalysisResult(finalJob.result as AnalyzeResponse);
+        setPipelineSteps((prev) =>
+          (prev || createInitialPipelineSteps()).map((s) => ({ ...s, status: 'completed' }))
+        );
+      } else {
+        throw new Error('Background investigation completed without a diagnostic payload.');
+      }
+    };
+
     try {
-      if (executionMode === 'sync') {
+      if (executionMode === 'stream') {
+        try {
+          const result = await apiClient.analyzeStream(
+            targetQuery,
+            {
+              onStep: applyStreamStep,
+              onToken: (tok) => {
+                if (!isMountedRef.current || controller.signal.aborted || !tok?.delta) return;
+                setStreamedBrief((prev) => prev + tok.delta);
+              },
+              onComplete: (payload) => {
+                if (!isMountedRef.current || controller.signal.aborted) return;
+                setAnalysisResult(payload);
+              },
+            },
+            controller.signal
+          );
+          if (!isMountedRef.current || controller.signal.aborted) return;
+          setAnalysisResult(result);
+          setPipelineSteps((prev) =>
+            (prev || createInitialPipelineSteps()).map((s) => ({ ...s, status: 'completed' }))
+          );
+        } catch (streamErr: any) {
+          if (streamErr?.name === 'AbortError' || controller.signal.aborted) throw streamErr;
+          setStreamedBrief('');
+          await runAsyncJobFallback();
+        }
+      } else if (executionMode === 'sync') {
         const result = await apiClient.analyze(targetQuery, controller.signal);
         if (!isMountedRef.current || controller.signal.aborted) return;
         setAnalysisResult(result);
+        setPipelineSteps((prev) =>
+          (prev || createInitialPipelineSteps()).map((s) => ({ ...s, status: 'completed' }))
+        );
       } else {
-        const idempotencyKey = `idemp_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-        const startedAt = Date.now();
-        const job = await apiClient.submitJob(targetQuery, idempotencyKey, 'async_analysis', undefined, controller.signal);
-        if (!isMountedRef.current || controller.signal.aborted) return;
-
-        setJobs((prev) => [job, ...prev]);
-
-        let finalJob = job;
-        if (job.status !== 'completed' && job.status !== 'failed' && job.status !== 'cancelled') {
-          setPollingStage(job.status === 'running' ? 'Analyzing' : 'Queued');
-          finalJob = await pollJobUntilTerminal(job.job_id, controller.signal, startedAt);
-        }
-
-        if (!isMountedRef.current || controller.signal.aborted) return;
-
-        if (finalJob.result) {
-          setAnalysisResult(finalJob.result as AnalyzeResponse);
-        } else {
-          throw new Error('Background investigation completed without a diagnostic payload.');
-        }
+        await runAsyncJobFallback();
       }
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
@@ -330,7 +415,17 @@ export const IntelligencePage: React.FC = () => {
             Autonomous multi-agent orchestration synthesizing revenue recovery action plans.
           </p>
         </div>
-        <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-semibold">
+        <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-semibold">
+          <button
+            onClick={() => setExecutionMode('stream')}
+            className={`px-3 py-1.5 rounded-lg transition-all ${
+              executionMode === 'stream'
+                ? 'bg-white text-slate-900 shadow-xs font-bold'
+                : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            Live Stream
+          </button>
           <button
             onClick={() => setExecutionMode('sync')}
             className={`px-3 py-1.5 rounded-lg transition-all ${
@@ -402,6 +497,49 @@ export const IntelligencePage: React.FC = () => {
             ))}
           </div>
 
+          {/* Live Agent Pipeline Stepper */}
+          {pipelineSteps && (
+            <div
+              data-testid="agent-pipeline-stepper"
+              className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100"
+            >
+              {pipelineSteps.map((step, sIdx) => {
+                const isDone = step.status === 'completed';
+                const isActive = step.status === 'running' || step.status === 'streaming';
+                return (
+                  <React.Fragment key={step.key}>
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                        isDone
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : isActive
+                          ? 'bg-primary/10 text-primary border-primary/30'
+                          : 'bg-slate-50 text-slate-400 border-slate-200'
+                      }`}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : isActive ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                      ) : (
+                        <span className="w-2 h-2 rounded-full bg-slate-300" />
+                      )}
+                      <span>{step.label}</span>
+                      {step.durationMs != null && (
+                        <span className="font-mono text-[10px] opacity-80">
+                          {formatLlmLatency(step.durationMs)}
+                        </span>
+                      )}
+                    </div>
+                    {sIdx < pipelineSteps.length - 1 && (
+                      <ArrowRight className="w-3 h-3 text-slate-300 hidden sm:inline" />
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          )}
+
           {/* Async Polling Progress Indicator */}
           {isLoading && pollingStage && (
             <div
@@ -464,6 +602,28 @@ export const IntelligencePage: React.FC = () => {
         </Card>
       )}
 
+      {/* Live Streaming Brief Card (while tokens arrive before completion) */}
+      {isLoading && streamedBrief && !analysisResult && (
+        <div
+          data-testid="streaming-brief-preview"
+          className="bg-slate-900 text-white rounded-2xl p-6 shadow-2xl border border-slate-800"
+        >
+          <div className="flex items-center justify-between mb-3 pb-3 border-b border-slate-800">
+            <div className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+              <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
+                Streaming Executive Synthesis
+              </span>
+            </div>
+            <span className="text-[11px] font-mono text-slate-400">Live Token Stream</span>
+          </div>
+          <div className="bg-slate-950/60 rounded-xl p-4 border border-slate-800">
+            {renderFormattedBrief(streamedBrief)}
+            <span className="inline-block w-2 h-3.5 bg-emerald-400 animate-pulse ml-1 align-middle" />
+          </div>
+        </div>
+      )}
+
       {/* Analysis Results Display */}
       {analysisResult && (
         <div className="space-y-6">
@@ -507,6 +667,43 @@ export const IntelligencePage: React.FC = () => {
                       <span className="font-mono">{provider}</span>
                       <span className="opacity-50">|</span>
                       <span className="font-mono">{formatLlmLatency(latency)}</span>
+                    </div>
+                  );
+                })()}
+
+                {/* Grounding & Number Verification Pill */}
+                {(() => {
+                  const verified = analysisResult.numbers_verified;
+                  const count = analysisResult.verified_metric_count ?? 0;
+                  const unverified = analysisResult.unverified_claims || [];
+                  const isVerified = verified === true;
+                  return (
+                    <div
+                      data-testid="grounding-badge"
+                      title={
+                        isVerified
+                          ? `Verified ${count} currency/percentage metrics against deterministic evidence`
+                          : unverified.length > 0
+                          ? `Unverified claims: ${unverified.join(', ')}`
+                          : 'Metric grounding unverified'
+                      }
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-semibold ${
+                        isVerified
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-400/40'
+                      }`}
+                    >
+                      {isVerified ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Numbers Verified ({count} metrics)</span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Review Unverified Figures</span>
+                        </>
+                      )}
                     </div>
                   );
                 })()}

@@ -571,3 +571,49 @@ def test_recovery_agent_uses_crisp_token_budget_and_low_temperature(sample_evide
         assert kwargs["node_type"] == "recovery"
         assert kwargs["max_tokens"] == 900
         assert kwargs["temperature"] == 0.1
+
+
+def test_verify_grounded_numbers_exact_and_rounded_vs_hallucinated(sample_evidence):
+    """Verifies exact/rounded matches pass and hallucinated INR/% figures are flagged."""
+    from backend.agents.recovery_agent import verify_grounded_numbers
+
+    evidence_bundle = {
+        "evidence": sample_evidence,
+        "prioritized_actions": [
+            {
+                "rank": 1,
+                "action": "Multi-Point Payment Reliability",
+                "estimated_revenue_impact_inr": 1839235.50,
+                "observed_loss_inr": 3488251.64,
+                "confidence": 0.92,
+            }
+        ],
+    }
+
+    # 1. Exact, unicode-spaced, rounded (81.7% vs 81.71%, INR 1.84M vs 1839235.50), and P1..P4 labels ignored
+    grounded_text = (
+        "BUSINESS DIAGNOSIS\n"
+        "Realized Revenue: INR 50,092,576.66 at 81.7% payment success rate.\n"
+        "Observed Loss: ₹12,654,909.17 across P1 and P2 actions.\n"
+        "P1 — Multi-Point Payment Reliability: INR 1.84M impact (92% confidence).\n"
+    )
+    res_ok = verify_grounded_numbers(grounded_text, evidence_bundle)
+    assert res_ok["numbers_verified"] is True
+    assert res_ok["verified_metric_count"] >= 4
+    assert res_ok["unverified_claims"] == []
+
+    # 2. Hallucinated INR and percentage figures must fail verification
+    hallucinated_text = (
+        "BUSINESS DIAGNOSIS\n"
+        "Realized Revenue: INR 50,092,576.66, but Rs. 9,999,999.00 was lost with 47.5% churn.\n"
+    )
+    res_bad = verify_grounded_numbers(hallucinated_text, evidence_bundle)
+    assert res_bad["numbers_verified"] is False
+    assert res_bad["verified_metric_count"] >= 1
+    assert any("9,999,999" in c for c in res_bad["unverified_claims"])
+    assert any("47.5%" in c for c in res_bad["unverified_claims"])
+
+    # 3. Zero metrics cannot pass as verified
+    res_empty = verify_grounded_numbers("Priority P1 and P2 action plan summary.", evidence_bundle)
+    assert res_empty["numbers_verified"] is False
+    assert res_empty["verified_metric_count"] == 0

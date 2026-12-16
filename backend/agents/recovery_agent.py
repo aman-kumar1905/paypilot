@@ -10,6 +10,7 @@ Supports NVIDIA LLM for executive synthesis with guaranteed deterministic fallba
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 from langchain_core.messages import SystemMessage, HumanMessage
 
@@ -27,6 +28,121 @@ from backend.tools.analytics import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_CURRENCY_CLAIM_RE = re.compile(
+    r"(?:₹|INR|Rs\.?)\s*([\d,]+(?:\.\d+)?)(?:\s*(Crore|Cr|Lakh|K|M|B)\b)?",
+    re.IGNORECASE,
+)
+_PERCENT_CLAIM_RE = re.compile(r"([+-]?\s*[\d,]+(?:\.\d+)?)\s*%")
+
+_MULTIPLIERS = {
+    "k": 1_000.0,
+    "m": 1_000_000.0,
+    "b": 1_000_000_000.0,
+    "lakh": 100_000.0,
+    "cr": 10_000_000.0,
+    "crore": 10_000_000.0,
+}
+
+
+def _collect_numeric_values(obj: Any, out: List[float], parent_key: str = "") -> None:
+    """Recursively extracts all deterministic numeric reference values from an evidence bundle."""
+    if isinstance(obj, bool) or obj is None:
+        return
+    if isinstance(obj, (int, float)):
+        fval = float(obj)
+        out.append(fval)
+        if abs(fval) != fval:
+            out.append(abs(fval))
+        if parent_key == "confidence" and 0.0 <= fval <= 1.0:
+            out.append(round(fval * 100.0, 4))
+            out.append(float(int(round(fval * 100.0))))
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _collect_numeric_values(v, out, str(k).lower())
+    elif isinstance(obj, (list, tuple, set)):
+        for item in obj:
+            _collect_numeric_values(item, out, parent_key)
+
+
+def verify_grounded_numbers(final_answer: str, evidence_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically verifies currency and percentage claims in final_answer against evidence_payload.
+
+    Ignores priority rank labels (P1..P4) and allows standard rounding tolerances
+    (±0.5 on percentages; ±max(1.0, 0.5%) on rupee amounts).
+    """
+    if not final_answer or not isinstance(final_answer, str):
+        return {
+            "numbers_verified": False,
+            "verified_metric_count": 0,
+            "unverified_claims": [],
+        }
+
+    grounded_values: List[float] = []
+    _collect_numeric_values(evidence_payload, grounded_values)
+
+    verified_claims: List[str] = []
+    unverified_claims: List[str] = []
+    seen_verified: set = set()
+    seen_unverified: set = set()
+
+    # 1. Verify currency claims (₹..., INR ..., Rs. ...)
+    for match in _CURRENCY_CLAIM_RE.finditer(final_answer):
+        raw_claim = match.group(0).strip()
+        num_str = match.group(1).replace(",", "")
+        unit_str = (match.group(2) or "").strip().lower()
+        try:
+            val = float(num_str)
+        except ValueError:
+            continue
+        if unit_str in _MULTIPLIERS:
+            val *= _MULTIPLIERS[unit_str]
+
+        matched = any(
+            abs(val - g) <= max(1.0, abs(g) * 0.005) or round(val) == round(g)
+            for g in grounded_values
+        )
+        norm_key = f"cur:{round(val, 2)}"
+        if matched:
+            if norm_key not in seen_verified:
+                seen_verified.add(norm_key)
+                verified_claims.append(raw_claim)
+        else:
+            if raw_claim not in seen_unverified:
+                seen_unverified.add(raw_claim)
+                unverified_claims.append(raw_claim)
+
+    # 2. Verify percentage claims (...%)
+    for match in _PERCENT_CLAIM_RE.finditer(final_answer):
+        raw_claim = match.group(0).strip()
+        num_str = match.group(1).replace(",", "").replace(" ", "")
+        try:
+            val = float(num_str)
+        except ValueError:
+            continue
+
+        matched = any(
+            abs(val - g) <= 0.5 or abs(abs(val) - abs(g)) <= 0.5
+            for g in grounded_values
+        )
+        norm_key = f"pct:{round(abs(val), 2)}"
+        if matched:
+            if norm_key not in seen_verified:
+                seen_verified.add(norm_key)
+                verified_claims.append(raw_claim)
+        else:
+            if raw_claim not in seen_unverified:
+                seen_unverified.add(raw_claim)
+                unverified_claims.append(raw_claim)
+
+    verified_count = len(verified_claims)
+    return {
+        "numbers_verified": verified_count >= 1 and len(unverified_claims) == 0,
+        "verified_metric_count": verified_count,
+        "unverified_claims": unverified_claims,
+    }
 
 
 # Weight definitions for Prioritization Scoring Formula (Total Max: 100 pts)
@@ -783,6 +899,18 @@ def recovery_agent_node(state: PayPilotState) -> PayPilotState:
         if not synthesis_done:
             state["final_answer"] = det_report["final_answer"]
             logger.info("Generated deterministic executive recovery briefing fallback.")
+
+        verification_bundle = {
+            "diagnosis_key_facts": analysis.get("key_facts", {}),
+            "evidence": evidence,
+            "prioritized_actions": prioritized,
+            "estimated_recovery": state["estimated_recovery"],
+            "executive_summary": det_report.get("executive_summary", {}),
+        }
+        state["number_verification"] = verify_grounded_numbers(
+            state.get("final_answer") or "",
+            verification_bundle,
+        )
 
         if "executed_agents" not in state or state["executed_agents"] is None:
             state["executed_agents"] = []

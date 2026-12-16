@@ -47,6 +47,9 @@ const makeAnalyzeResponse = (overrides: Partial<AnalyzeResponse> = {}): AnalyzeR
   llm_latency_ms: 840,
   model: 'nvidia/nemotron-3-super-120b-a12b',
   is_live_llm: true,
+  numbers_verified: true,
+  verified_metric_count: 6,
+  unverified_claims: [],
   execution_metadata: {
     request_id: 'req-1',
     trace_id: 'tr-1',
@@ -214,6 +217,7 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
       </CurrencyProvider>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Async Job Queue' }));
     const presetBtn = screen.getByRole('button', { name: presetText });
     fireEvent.click(presetBtn);
 
@@ -268,6 +272,7 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
       </CurrencyProvider>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Async Job Queue' }));
     fireEvent.click(screen.getByRole('button', { name: presetText }));
 
     await act(async () => {
@@ -398,6 +403,7 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
       </CurrencyProvider>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Async Job Queue' }));
     fireEvent.click(screen.getByRole('button', { name: /Execute Multi-Agent Pipeline/i }));
 
     // Flush submitJob promise
@@ -451,5 +457,105 @@ describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async
     expect(screen.getByTestId('slo-restricted')).toHaveTextContent('true');
     expect(screen.getByTestId('slo-data')).toHaveTextContent('null');
     expect(sloSpy).not.toHaveBeenCalled();
+  });
+
+  it('streams SSE step, token, and complete events cleanly and renders pipeline stepper + Numbers Verified pill', async () => {
+    const completePayload = makeAnalyzeResponse({
+      numbers_verified: true,
+      verified_metric_count: 8,
+      unverified_claims: [],
+    });
+
+    const encoder = new TextEncoder();
+    const sseChunks = [
+      'event: step\ndata: {"stage":"supervisor","status":"completed","intent":"revenue","duration_ms":0.4}\n\n',
+      'event: step\ndata: {"stage":"specialists","status":"completed","agents":["revenue_agent","payment_agent"],"duration_ms":52}\n\n',
+      'event: step\ndata: {"stage":"aggregator","status":"completed","duration_ms":0.2}\n\n',
+      'event: step\ndata: {"stage":"recovery","status":"streaming"}\n\n',
+      'event: token\ndata: {"delta":"BUSINESS DIAGNOSIS\\nRealized Revenue: INR 50,092,576.66."}\n\n',
+      `event: complete\ndata: ${JSON.stringify(completePayload)}\n\n`,
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/auth/session')) {
+        return new Response(JSON.stringify({ session_token: null, auth_required: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/analyze/stream')) {
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const c of sseChunks) {
+              controller.enqueue(encoder.encode(c));
+            }
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(
+      <CurrencyProvider defaultCurrency="INR">
+        <IntelligencePage />
+      </CurrencyProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Execute Multi-Agent Pipeline/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
+    });
+
+    const stepper = screen.getByTestId('agent-pipeline-stepper');
+    expect(stepper).toHaveTextContent('Supervisor');
+    expect(stepper).toHaveTextContent('4 Pandas Specialists');
+    expect(stepper).toHaveTextContent('Aggregator');
+    expect(stepper).toHaveTextContent('Recovery Synthesis');
+
+    const groundingBadge = screen.getByTestId('grounding-badge');
+    expect(groundingBadge).toHaveTextContent('Numbers Verified (8 metrics)');
+  });
+
+  it('automatically falls back to POST /api/v1/jobs polling on SSE stream failure and shows unverified warning when flagged', async () => {
+    vi.spyOn(apiClient, 'analyzeStream').mockRejectedValueOnce(new Error('Proxy interrupted stream'));
+
+    const unverifiedPayload = makeAnalyzeResponse({
+      numbers_verified: false,
+      verified_metric_count: 2,
+      unverified_claims: ['INR 9,999,999.00'],
+    });
+
+    const submitSpy = vi.spyOn(apiClient, 'submitJob').mockResolvedValue({
+      job_id: 'job_stream_fallback_1',
+      task_type: 'async_analysis',
+      client_id: 'merchant_enterprise_01',
+      role: 'analyst',
+      status: 'completed',
+      created_at: '2026-12-16T12:00:00Z',
+      result: unverifiedPayload as any,
+    });
+
+    render(
+      <CurrencyProvider defaultCurrency="INR">
+        <IntelligencePage />
+      </CurrencyProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Execute Multi-Agent Pipeline/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
+    });
+
+    const groundingBadge = screen.getByTestId('grounding-badge');
+    expect(groundingBadge).toHaveTextContent('Review Unverified Figures');
   });
 });

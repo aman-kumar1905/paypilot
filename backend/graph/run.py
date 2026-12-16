@@ -6,7 +6,7 @@ Allows testing and demonstrating the complete LangGraph agentic recovery workflo
 import argparse
 import io
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from backend.graph.workflow import paypilot_graph
 from backend.agents.llm_factory import (
     begin_llm_telemetry,
@@ -130,6 +130,23 @@ def build_analysis_payload(
     exec_recommendation = extract_executive_recommendation(raw_actions, final_answer)
     now_iso = datetime.now(timezone.utc).isoformat()
 
+    num_ver = result.get("number_verification")
+    if not isinstance(num_ver, dict) or "numbers_verified" not in num_ver:
+        from backend.agents.recovery_agent import verify_grounded_numbers
+        num_ver = verify_grounded_numbers(
+            final_answer,
+            {
+                "diagnosis_key_facts": key_facts,
+                "evidence": evidence,
+                "prioritized_actions": prioritized_items,
+                "estimated_recovery": estimated_recovery,
+                "executive_summary": result.get("executive_summary", {}),
+            },
+        )
+    numbers_verified = bool(num_ver.get("numbers_verified", False))
+    verified_metric_count = int(num_ver.get("verified_metric_count", 0))
+    unverified_claims = list(num_ver.get("unverified_claims", []))
+
     execution_metadata = {
         "request_id": request_id,
         "trace_id": trace_id,
@@ -167,6 +184,9 @@ def build_analysis_payload(
         "model": active_model,
         "node_models": node_models if is_live_llm else None,
         "is_live_llm": is_live_llm,
+        "numbers_verified": numbers_verified,
+        "verified_metric_count": verified_metric_count,
+        "unverified_claims": unverified_claims,
         "duration_ms": duration_ms,
         "execution_metadata": execution_metadata,
     }
@@ -206,6 +226,243 @@ def run_pipeline(user_query: str) -> dict:
         result["llm_latency_ms"] = telemetry["llm_latency_ms"]
         result["llm_telemetry"] = telemetry
         return result
+    finally:
+        end_llm_telemetry(token)
+
+
+def stream_pipeline(
+    user_query: str,
+    emit_event: Callable[[str, Dict[str, Any]], None],
+    request_id: str,
+    trace_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Executes the PayPilot multi-agent pipeline with live SSE node steps and token streaming."""
+    import json
+    import time
+    from langchain_core.messages import HumanMessage, SystemMessage
+    from backend.agents.aggregator import evidence_aggregator_node
+    from backend.agents.checkout_agent import checkout_agent_node
+    from backend.agents.customer_agent import customer_agent_node
+    from backend.agents.llm_factory import AllLLMProvidersFailedError, get_llm, stream_agent_llm
+    from backend.agents.payment_agent import payment_agent_node
+    from backend.agents.recovery_agent import (
+        EXECUTIVE_SYNTHESIS_PROMPT,
+        _clean_llm_synthesis,
+        generate_candidate_recovery_actions,
+        generate_deterministic_executive_report,
+        prioritize_actions,
+        verify_grounded_numbers,
+    )
+    from backend.agents.revenue_agent import revenue_agent_node
+    from backend.agents.supervisor import supervisor_node
+
+    t_pipeline = time.perf_counter()
+    state: Dict[str, Any] = {
+        "user_query": user_query,
+        "intent": "",
+        "required_agents": [],
+        "executed_agents": [],
+        "tool_results": {},
+        "evidence": {},
+        "analysis": {},
+        "root_cause_analysis": {},
+        "recommendations": [],
+        "recovery_actions": [],
+        "priority_actions": [],
+        "prioritized_actions": [],
+        "estimated_recovery": {},
+        "executive_summary": {},
+        "final_answer": None,
+        "number_verification": {},
+        "errors": [],
+        "provider_used": "deterministic_fallback",
+        "fallback_triggered": False,
+        "llm_latency_ms": 0,
+        "llm_telemetry": {},
+    }
+
+    token = begin_llm_telemetry()
+    try:
+        # 1. Supervisor Router
+        t0 = time.perf_counter()
+        state = supervisor_node(state)
+        emit_event(
+            "step",
+            {
+                "stage": "supervisor",
+                "status": "completed",
+                "intent": state.get("intent", ""),
+                "agents": list(state.get("required_agents", [])),
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+            },
+        )
+
+        # 2. Deterministic Pandas Specialist Agents
+        t0 = time.perf_counter()
+        state = revenue_agent_node(state)
+        state = payment_agent_node(state)
+        state = checkout_agent_node(state)
+        state = customer_agent_node(state)
+        emit_event(
+            "step",
+            {
+                "stage": "specialists",
+                "status": "completed",
+                "agents": list(state.get("executed_agents", [])),
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+            },
+        )
+
+        # 3. Deterministic Evidence Aggregator
+        t0 = time.perf_counter()
+        state = evidence_aggregator_node(state)
+        emit_event(
+            "step",
+            {
+                "stage": "aggregator",
+                "status": "completed",
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+            },
+        )
+
+        # 4. Recovery Synthesis (Streaming LLM + Grounding Verifier)
+        emit_event("step", {"stage": "recovery", "status": "streaming"})
+        t_rec = time.perf_counter()
+        evidence = state.get("evidence", {}) or {}
+        analysis = state.get("analysis", {}) or {}
+        candidate_actions = generate_candidate_recovery_actions(evidence, analysis)
+        prioritized = prioritize_actions(candidate_actions)
+
+        state["recovery_actions"] = prioritized
+        state["priority_actions"] = prioritized
+        state["prioritized_actions"] = prioritized
+        state["recommendations"] = prioritized
+
+        total_recoverable_impact = sum(float(a.get("estimated_revenue_impact_inr", 0.0)) for a in prioritized)
+        sim_uplift_val = 0.0
+        identified_recoverable_inr = 0.0
+        if "revenue" in evidence and isinstance(evidence["revenue"], dict):
+            sim = evidence["revenue"].get("what_if_simulation", {})
+            sim_uplift_val = sim.get("estimated_additional_revenue_inr", 0.0)
+            business_health = evidence["revenue"].get("business_health", {})
+            if isinstance(business_health, dict):
+                identified_recoverable_inr = business_health.get("recoverable_opportunity_inr", 0.0) or 0.0
+
+        state["estimated_recovery"] = {
+            "total_estimated_recoverable_inr": round(total_recoverable_impact, 2),
+            "estimated_recovery_from_prioritized_actions_inr": round(total_recoverable_impact, 2),
+            "identified_recoverable_opportunity_inr": round(identified_recoverable_inr, 2),
+            "total_actions_identified": len(prioritized),
+            "simulated_uplift_inr": round(sim_uplift_val, 2),
+            "note": (
+                "All figures above are model-estimated recoverable amounts based on historical "
+                "transaction patterns. They are projections, not confirmed or actual recovered revenue."
+            ),
+        }
+
+        det_report = generate_deterministic_executive_report(user_query, evidence, prioritized)
+        state["executive_summary"] = det_report["executive_summary"]
+
+        raw_chunks: List[str] = []
+        used_live_stream = False
+        if prioritized:
+            payload = {
+                "user_query": user_query,
+                "diagnosis_key_facts": analysis.get("key_facts", {}),
+                "prioritized_actions": prioritized,
+                "estimated_recovery": state["estimated_recovery"],
+            }
+            prompt_content = (
+                f"Merchant Question: {user_query}\n\n"
+                f"Structured Recovery Evidence & Ranked Actions:\n{json.dumps(payload, indent=2, default=str)}\n\n"
+                f"Generate the final Executive Decision Briefing following the required format."
+            )
+            messages = [
+                SystemMessage(content=EXECUTIVE_SYNTHESIS_PROMPT),
+                HumanMessage(content=prompt_content),
+            ]
+            for delta, _prov, _mod, _is_done in stream_agent_llm(
+                module_get_llm=get_llm,
+                messages=messages,
+                node_type="recovery",
+                temperature=0.1,
+                max_tokens=900,
+            ):
+                if delta:
+                    used_live_stream = True
+                    raw_chunks.append(delta)
+                    emit_event("token", {"delta": delta})
+
+        if used_live_stream:
+            cleaned = _clean_llm_synthesis("".join(raw_chunks).strip())
+            state["final_answer"] = cleaned if cleaned else det_report["final_answer"]
+        else:
+            det_text = det_report["final_answer"]
+            state["final_answer"] = det_text
+            for idx in range(0, len(det_text), 120):
+                emit_event("token", {"delta": det_text[idx : idx + 120]})
+
+        verification_bundle = {
+            "diagnosis_key_facts": analysis.get("key_facts", {}),
+            "evidence": evidence,
+            "prioritized_actions": prioritized,
+            "estimated_recovery": state["estimated_recovery"],
+            "executive_summary": det_report.get("executive_summary", {}),
+        }
+        state["number_verification"] = verify_grounded_numbers(
+            state.get("final_answer") or "",
+            verification_bundle,
+        )
+
+        executed = list(state.get("executed_agents", []) or [])
+        executed.append("recovery_agent")
+        state["executed_agents"] = executed
+
+        emit_event(
+            "step",
+            {
+                "stage": "recovery",
+                "status": "completed",
+                "duration_ms": round((time.perf_counter() - t_rec) * 1000, 2),
+            },
+        )
+
+        telemetry = get_llm_telemetry()
+        state["provider_used"] = telemetry["provider_used"]
+        state["fallback_triggered"] = telemetry["fallback_triggered"]
+        state["llm_latency_ms"] = telemetry["llm_latency_ms"]
+        state["llm_telemetry"] = telemetry
+
+        total_duration_ms = round((time.perf_counter() - t_pipeline) * 1000, 2)
+        final_payload = build_analysis_payload(
+            query=user_query,
+            result=state,
+            duration_ms=total_duration_ms,
+            request_id=request_id,
+            trace_id=trace_id,
+        )
+        emit_event("complete", final_payload)
+        return final_payload
+    except AllLLMProvidersFailedError as exc:
+        emit_event(
+            "error",
+            {
+                "error": "ALL_LLM_PROVIDERS_FAILED",
+                "detail": str(exc.message),
+                "status_code": 503,
+            },
+        )
+        return {}
+    except Exception as exc:
+        emit_event(
+            "error",
+            {
+                "error": "INTERNAL_SERVER_ERROR",
+                "detail": f"Streaming pipeline failed: {type(exc).__name__}",
+                "status_code": 500,
+            },
+        )
+        return {}
     finally:
         end_llm_telemetry(token)
 

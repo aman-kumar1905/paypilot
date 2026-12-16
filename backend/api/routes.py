@@ -1,9 +1,13 @@
+import asyncio
 from datetime import datetime, timezone
+import json
 import logging
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 
 from backend.api.schemas import (
     HealthResponse,
@@ -40,7 +44,7 @@ from backend.config import (
     NVIDIA_MODEL,
     get_config_diagnostics,
 )
-from backend.graph.run import build_analysis_payload, run_pipeline
+from backend.graph.run import build_analysis_payload, run_pipeline, stream_pipeline
 from backend.jobs import (
     JobQueueFullError,
     JobRunnerDrainingError,
@@ -1274,6 +1278,9 @@ async def analyze_merchant_query(
             model=payload["model"],
             node_models=payload["node_models"],
             is_live_llm=payload["is_live_llm"],
+            numbers_verified=payload.get("numbers_verified", True),
+            verified_metric_count=payload.get("verified_metric_count", 0),
+            unverified_claims=payload.get("unverified_claims", []),
             execution_metadata=meta,
         )
 
@@ -1295,6 +1302,91 @@ async def analyze_merchant_query(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An error occurred during workflow execution. Please verify internal services and try again.",
         )
+
+
+@router.post(
+    "/api/v1/analyze/stream",
+    responses={
+        200: {"description": "Server-Sent Events (SSE) live pipeline execution and token stream"},
+        400: {"model": ErrorResponse, "description": "Invalid query input"},
+        401: {"model": ErrorResponse, "description": "Authentication required"},
+        429: {"model": ErrorResponse, "description": "Daily tenant analysis quota exceeded"},
+    },
+    tags=["Analysis"],
+    summary="Stream Agentic Revenue Recovery Analysis (SSE)",
+    description="Executes the PayPilot multi-agent pipeline and streams live node timings, LLM tokens, and the final verified AnalyzeResponse over SSE.",
+)
+async def stream_analyze_merchant_query(
+    request: AnalyzeRequest,
+    raw_request: Request,
+    user: AuthenticatedUser = Depends(require_analyst),
+) -> StreamingResponse:
+    """Streams live pipeline stages and synthesis tokens over Server-Sent Events."""
+    cleaned_query = request.query.strip()
+    raw_request.state.client_id = user.client_id
+    raw_request.state.role = user.role
+    raw_request.state.query_summary = cleaned_query
+
+    if not cleaned_query:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Merchant query cannot be empty or whitespace.",
+        )
+    if len(cleaned_query) > MAX_QUERY_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Query exceeds maximum allowable length of {MAX_QUERY_LENGTH} characters.",
+        )
+
+    request_id = getattr(raw_request.state, "request_id", str(uuid.uuid4()))
+    trace_id = getattr(raw_request.state, "trace_id", None)
+
+    quota_mgr = get_quota_manager()
+    quota_allowed, current_reqs, max_reqs = quota_mgr.check_and_consume_analyze_quota(user.client_id)
+    if not quota_allowed:
+        record_quota_rejection()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily analysis quota exceeded for tenant ({current_reqs}/{max_reqs} requests today).",
+            headers={"Retry-After": "3600"},
+        )
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    done_sentinel = object()
+
+    def _emit(event_name: str, data: Dict[str, Any]) -> None:
+        formatted = f"event: {event_name}\ndata: {json.dumps(data, default=str)}\n\n"
+        loop.call_soon_threadsafe(queue.put_nowait, formatted)
+
+    def _worker() -> None:
+        try:
+            stream_pipeline(
+                user_query=cleaned_query,
+                emit_event=_emit,
+                request_id=request_id,
+                trace_id=trace_id,
+            )
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, done_sentinel)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    async def event_generator():
+        while True:
+            item = await queue.get()
+            if item is done_sentinel:
+                break
+            yield item
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(

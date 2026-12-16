@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import logging
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from backend.config import (
@@ -623,6 +623,164 @@ def invoke_agent_llm(
         node_type=node_type,
         temperature=temperature,
         max_tokens=max_tokens,
+    )
+
+
+def _iter_client_text_chunks(client: Any, messages: List[Any], retries: int, on_retry: Callable[..., None]) -> Iterator[str]:
+    """Yields text deltas from client.stream(messages), falling back cleanly to .invoke() if unsupported."""
+    from backend.utils.resilience import execute_with_retry
+
+    yielded_any = False
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        try:
+            stream_iter = stream_fn(messages)
+            for chunk in stream_iter:
+                content = getattr(chunk, "content", None)
+                if isinstance(content, str) and content:
+                    yielded_any = True
+                    yield content
+            if yielded_any:
+                return
+        except (NotImplementedError, TypeError):
+            if yielded_any:
+                raise
+
+    raw_res = execute_with_retry(
+        lambda c=client: c.invoke(messages),
+        max_retries=retries,
+        on_retry=on_retry,
+    )
+    full_text = getattr(raw_res, "content", str(raw_res)) or ""
+    if isinstance(full_text, str) and full_text:
+        chunk_size = 80
+        for idx in range(0, len(full_text), chunk_size):
+            yield full_text[idx : idx + chunk_size]
+
+
+def stream_agent_llm(
+    module_get_llm: Callable[..., Optional[BaseChatModel]],
+    messages: List[Any],
+    node_type: str,
+    temperature: float = 0.1,
+    max_tokens: Optional[int] = 900,
+    max_retries: Optional[int] = None,
+) -> Iterator[Tuple[str, str, str, bool]]:
+    """Streams LLM text deltas across the 3-tier failover chain with ContextVar telemetry.
+
+    Yields:
+        Tuple of (delta_text, provider_used, model_used, is_done).
+        When zero tiers are configured, yields nothing cleanly.
+
+    Raises:
+        AllLLMProvidersFailedError: When >=1 tiers are configured and every tier fails before emitting.
+    """
+    from backend.observability.metrics import record_error, record_llm_call, record_retry
+    from backend.utils.resilience import execute_with_retry, nvidia_circuit_breaker
+
+    retries = LLM_MAX_RETRIES if max_retries is None else max_retries
+
+    if module_get_llm is not get_llm:
+        override = module_get_llm(node_type=node_type, temperature=temperature, max_tokens=max_tokens)
+        if override is None:
+            return
+        t0 = time.perf_counter()
+        raw_model = getattr(override, "model", None) or getattr(override, "model_name", None)
+        model_label = str(raw_model).replace(" (mocked)", "").strip() if isinstance(raw_model, str) and raw_model.strip() else _resolve_nvidia_model(node_type=node_type)
+        for delta in _iter_client_text_chunks(override, messages, retries, lambda att, exc, d: record_retry()):
+            yield delta, "nvidia-nemotron", model_label, False
+        lat_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+        record_llm_telemetry(
+            provider_used="nvidia-nemotron",
+            model_used=model_label,
+            latency_ms=lat_ms,
+            fallback_triggered=False,
+            node_type=node_type,
+            is_live_llm=True,
+        )
+        yield "", "nvidia-nemotron", model_label, True
+        return
+
+    tiers = get_configured_provider_tiers(
+        node_type=node_type,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    if not tiers:
+        return
+
+    failed_providers: List[str] = []
+    provider_errors: List[Dict[str, str]] = []
+
+    for tier in tiers:
+        if tier.provider_id == "nvidia-nemotron" and not nvidia_circuit_breaker.can_execute():
+            logger.warning("Tier (nvidia-nemotron) circuit breaker is OPEN during stream; failing over.")
+            failed_providers.append(tier.provider_id)
+            provider_errors.append({"provider": tier.provider_id, "error": "circuit_breaker_open"})
+            continue
+
+        t0 = time.perf_counter()
+        emitted_from_tier = False
+        try:
+            client = tier.build_client()
+            if client is None:
+                raise RuntimeError(f"Client initialization returned None for {tier.provider_id}")
+
+            for delta in _iter_client_text_chunks(client, messages, retries, lambda att, exc, d: record_retry()):
+                emitted_from_tier = True
+                yield delta, tier.provider_id, tier.model_name, False
+
+            lat_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+            if tier.provider_id == "nvidia-nemotron":
+                nvidia_circuit_breaker.record_success()
+
+            fallback_triggered = len(failed_providers) > 0
+            record_llm_call(duration_ms=float(lat_ms), success=True, is_timeout=False, is_fallback=fallback_triggered)
+            record_llm_telemetry(
+                provider_used=tier.provider_id,
+                model_used=tier.model_name,
+                latency_ms=lat_ms,
+                fallback_triggered=fallback_triggered,
+                failed_providers=failed_providers,
+                node_type=node_type,
+                is_live_llm=True,
+            )
+            yield "", tier.provider_id, tier.model_name, True
+            return
+
+        except Exception as exc:
+            lat_ms = max(1, int(round((time.perf_counter() - t0) * 1000)))
+            if tier.provider_id == "nvidia-nemotron":
+                nvidia_circuit_breaker.record_failure()
+
+            safe_msg = redact_sensitive_text(str(exc))[:180]
+            exc_name = type(exc).__name__
+            is_timeout = "timeout" in safe_msg.lower() or "timed out" in safe_msg.lower() or "timeout" in exc_name.lower()
+
+            record_llm_call(duration_ms=float(lat_ms), success=False, is_timeout=is_timeout, is_fallback=True)
+            record_error("timeout" if is_timeout else "provider_error")
+            record_llm_telemetry(
+                provider_used=tier.provider_id,
+                model_used=tier.model_name,
+                latency_ms=lat_ms,
+                fallback_triggered=False,
+                failed_providers=[tier.provider_id],
+                node_type=node_type,
+                is_live_llm=False,
+            )
+
+            failed_providers.append(tier.provider_id)
+            provider_errors.append({"provider": tier.provider_id, "error": f"{exc_name}: {safe_msg}"})
+            logger.warning(
+                f"Streaming LLM tier '{tier.provider_id}' failed ({exc_name}: {safe_msg}); "
+                f"{'cannot fail over mid-stream' if emitted_from_tier else 'failing over to next configured tier'}."
+            )
+            if emitted_from_tier:
+                break
+
+    raise AllLLMProvidersFailedError(
+        message="All configured LLM providers failed during streaming analysis. Please try again shortly.",
+        provider_errors=provider_errors,
     )
 
 

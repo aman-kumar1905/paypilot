@@ -96,7 +96,37 @@ export interface AnalyzeResponse {
   model: string;
   is_live_llm: boolean;
   node_models?: Record<string, string> | null;
+  numbers_verified?: boolean;
+  verified_metric_count?: number;
+  unverified_claims?: string[];
   execution_metadata: ExecutionMetadata;
+}
+
+export type PipelineStageKey = 'supervisor' | 'specialists' | 'aggregator' | 'recovery';
+
+export interface StreamStepEvent {
+  stage: PipelineStageKey;
+  status: 'pending' | 'running' | 'streaming' | 'completed' | string;
+  intent?: string;
+  agents?: string[];
+  duration_ms?: number;
+}
+
+export interface StreamTokenEvent {
+  delta: string;
+}
+
+export interface StreamErrorEvent {
+  error?: string;
+  detail?: string;
+  status_code?: number;
+}
+
+export interface StreamAnalyzeCallbacks {
+  onStep?: (step: StreamStepEvent) => void;
+  onToken?: (token: StreamTokenEvent) => void;
+  onComplete?: (payload: AnalyzeResponse) => void;
+  onError?: (err: StreamErrorEvent) => void;
 }
 
 export interface DeployRecommendationRequest {

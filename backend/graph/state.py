@@ -53,6 +53,7 @@ class PayPilotState(TypedDict, total=False):
     estimated_recovery: Dict[str, Any]
     executive_summary: Dict[str, Any]
     final_answer: Optional[str]
+    number_verification: Dict[str, Any]
     errors: List[str]
     provider_used: str
     fallback_triggered: bool

@@ -230,3 +230,86 @@ def test_analytics_breakdown_consistency_with_overview(client):
     assert len(bd.category_refunds) >= 4
     assert len(bd.daily_trend) >= 5
     assert bd.retry_recovery.recoverable_opportunity_estimate_inr == ov["summary"]["recoverable_opportunity_inr"]
+
+
+def _parse_sse_events(raw_text: str):
+    events = []
+    for block in raw_text.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        ev_name = None
+        data_str = None
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                ev_name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data_str = line[len("data:") :].strip()
+        if ev_name and data_str:
+            import json as _json
+            events.append((ev_name, _json.loads(data_str)))
+    return events
+
+
+def test_analyze_stream_sse_event_order(client):
+    """Verify POST /api/v1/analyze/stream emits ordered SSE step, token, and verified complete events."""
+    response = client.post(
+        "/api/v1/analyze/stream",
+        json={"query": "Analyze top payment failure root causes and quantify revenue at risk."},
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers.get("content-type", "")
+    assert "no-cache" in response.headers.get("cache-control", "")
+    assert response.headers.get("x-accel-buffering") == "no"
+
+    events = _parse_sse_events(response.text)
+    event_names = [name for name, _ in events]
+    assert "step" in event_names
+    assert "token" in event_names
+    assert event_names[-1] == "complete"
+
+    step_stages = [(d["stage"], d["status"]) for name, d in events if name == "step"]
+    assert ("supervisor", "completed") in step_stages
+    assert ("specialists", "completed") in step_stages
+    assert ("aggregator", "completed") in step_stages
+    assert ("recovery", "streaming") in step_stages
+    assert ("recovery", "completed") in step_stages
+
+    complete_payload = events[-1][1]
+    validated = AnalyzeResponse(**complete_payload)
+    assert validated.numbers_verified is True
+    assert validated.verified_metric_count >= 1
+    assert validated.unverified_claims == []
+
+
+def test_analyze_stream_error_event_on_provider_failure(client, monkeypatch):
+    """Verify SSE emits sanitized error event when all configured LLM providers fail."""
+    from backend.agents.llm_factory import AllLLMProvidersFailedError
+
+    with patch(
+        "backend.graph.run.stream_pipeline",
+        side_effect=lambda user_query, emit_event, request_id, trace_id=None: emit_event(
+            "error",
+            {"error": "ALL_LLM_PROVIDERS_FAILED", "detail": "All configured LLM providers failed.", "status_code": 503},
+        ),
+    ):
+        # Empty query still returns HTTP 400 synchronously
+        bad_res = client.post("/api/v1/analyze/stream", json={"query": "   "})
+        assert bad_res.status_code == 400
+
+    failing = MagicMock()
+    failing.stream.side_effect = TimeoutError("Provider timed out")
+    failing.invoke.side_effect = TimeoutError("Provider timed out")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_stream_fail_key_1234567890")
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+
+    with patch("backend.agents.llm_factory._build_openai_compat_client", return_value=failing):
+        res = client.post(
+            "/api/v1/analyze/stream",
+            json={"query": "Analyze top payment failure root causes."},
+        )
+        assert res.status_code == 200
+        events = _parse_sse_events(res.text)
+        err_events = [d for name, d in events if name == "error"]
+        assert len(err_events) == 1
+        assert err_events[0]["status_code"] == 503
+        assert "gsk_" not in res.text

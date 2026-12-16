@@ -17,6 +17,7 @@ import {
   PrioritizedActionItem,
   ReadinessResponse,
   SLOResponseSchema,
+  StreamAnalyzeCallbacks,
   TransactionListParams,
   TransactionListResponse,
 } from '../types/api';
@@ -258,6 +259,98 @@ class PayPilotApiClient {
     }
 
     return await res.json();
+  }
+
+  /**
+   * Real-Time Server-Sent Events (SSE) Multi-Agent Analysis Stream.
+   */
+  async analyzeStream(
+    query: string,
+    callbacks: StreamAnalyzeCallbacks,
+    signal?: AbortSignal
+  ): Promise<AnalyzeResponse> {
+    const res = await this.fetchAuthenticated(`${BASE_URL}/api/v1/analyze/stream`, {
+      method: 'POST',
+      body: JSON.stringify({ query: query.trim() }),
+      signal,
+    });
+
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Stream request failed: ${res.status}`);
+    }
+
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      throw new Error('Streaming response body is unavailable.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let completedPayload: AnalyzeResponse | null = null;
+
+    const processFrame = (rawFrame: string) => {
+      const lines = rawFrame.split('\n');
+      let eventName = 'message';
+      const dataLines: string[] = [];
+
+      for (const rawLine of lines) {
+        const line = rawLine.trimEnd();
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (dataLines.length === 0) return;
+      const rawJson = dataLines.join('\n');
+      const parsed = JSON.parse(rawJson);
+
+      if (eventName === 'step') {
+        callbacks.onStep?.(parsed);
+      } else if (eventName === 'token') {
+        callbacks.onToken?.(parsed);
+      } else if (eventName === 'complete') {
+        completedPayload = parsed as AnalyzeResponse;
+        callbacks.onComplete?.(completedPayload);
+      } else if (eventName === 'error') {
+        callbacks.onError?.(parsed);
+        throw new Error(parsed?.detail || parsed?.error || 'SSE stream execution failed.');
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+        let sepIndex = buffer.indexOf('\n\n');
+        while (sepIndex !== -1) {
+          const frame = buffer.slice(0, sepIndex);
+          buffer = buffer.slice(sepIndex + 2);
+          if (frame.trim()) {
+            processFrame(frame);
+          }
+          sepIndex = buffer.indexOf('\n\n');
+        }
+      }
+
+      buffer += decoder.decode().replace(/\r\n/g, '\n');
+      if (buffer.trim()) {
+        processFrame(buffer);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+
+    if (!completedPayload) {
+      throw new Error('SSE stream terminated before completion event.');
+    }
+
+    return completedPayload;
   }
 
   /**

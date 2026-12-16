@@ -105,6 +105,9 @@ class AnalyzeResponse(BaseModel):
     model: str = Field(description="Active LLM model name")
     node_models: Optional[Dict[str, str]] = Field(default=None, description="Granular model identifiers utilized per agent node")
     is_live_llm: bool = Field(description="Whether live LLM inference was used")
+    numbers_verified: bool = Field(default=True, description="True when >=1 metric is grounded and zero unverified claims exist")
+    verified_metric_count: int = Field(default=0, description="Number of distinct grounded currency/percentage claims verified")
+    unverified_claims: List[str] = Field(default_factory=list, description="Any extracted currency/percentage figures absent from deterministic evidence")
     execution_metadata: ExecutionMetadata = Field(description="Observability and timing metadata")
 
 
