@@ -1,0 +1,265 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { IntelligencePage } from '../pages/IntelligencePage';
+import { CurrencyProvider } from '../context/CurrencyContext';
+import { AuthProvider, useAuth } from '../context/AuthContext';
+import { SLOProvider, useSLO } from '../context/SLOContext';
+import { BackendWarmupBanner } from '../components/layout/BackendWarmupBanner';
+import { apiClient } from '../api/client';
+import { AnalyzeResponse } from '../types/api';
+
+const makeAnalyzeResponse = (overrides: Partial<AnalyzeResponse> = {}): AnalyzeResponse => ({
+  query: 'Analyze top payment failure root causes and quantify revenue at risk.',
+  intent: 'payment',
+  agents_participated: ['payment_agent', 'recovery_agent'],
+  key_facts: {
+    total_revenue_inr: 50092576.66,
+    identified_recoverable_opportunity_inr: 3488251.64,
+    payment_success_rate_pct: 81.71,
+    highest_failure_method: { method: 'Netbanking', failure_rate_pct: 21.57 },
+  },
+  revenue_leaks: ['Payment Method Friction: Netbanking failure rate is 21.57%.'],
+  prioritized_actions: [
+    {
+      rank: 1,
+      action: 'Deploy Dynamic Gateway Routing',
+      problem: 'Bank server timeouts',
+      affected_area: 'UPI Stack',
+      estimated_revenue_impact_inr: 1241965.81,
+      observed_loss_inr: 3104914.53,
+      confidence: 0.95,
+      effort: 'Low',
+      urgency: 'High',
+      priority_score: 91.5,
+      reasoning: 'Dynamic routing recovers transient timeouts.',
+    },
+  ],
+  executive_recommendation: 'Execute P1 immediately.',
+  final_answer:
+    'BUSINESS DIAGNOSIS\nRealized Revenue: INR 50,092,576.66\n\nTOP REVENUE LEAKS\n1. Netbanking friction\n\nPRIORITIZED ACTIONS\nP1 — Deploy Dynamic Gateway Routing\n\nEXPECTED UPSIDE\nEstimated Recoverable Opportunity: INR 3,488,251.64\n\nEXECUTIVE RECOMMENDATION\nExecute P1 immediately.',
+  estimated_recovery: {
+    estimated_recovery_from_prioritized_actions_inr: 1241965.81,
+    identified_recoverable_opportunity_inr: 3488251.64,
+  },
+  llm_provider: 'nvidia-nemotron',
+  provider_used: 'nvidia-nemotron',
+  fallback_triggered: false,
+  llm_latency_ms: 840,
+  model: 'nvidia/nemotron-3-super-120b-a12b',
+  is_live_llm: true,
+  execution_metadata: {
+    request_id: 'req-1',
+    trace_id: 'tr-1',
+    query: 'Analyze top payment failure root causes and quantify revenue at risk.',
+    detected_intent: 'payment',
+    executed_agents: ['payment_agent', 'recovery_agent'],
+    execution_duration_ms: 910,
+    llm_provider: 'nvidia-nemotron',
+    provider_used: 'nvidia-nemotron',
+    fallback_triggered: false,
+    llm_latency_ms: 840,
+    model: 'nvidia/nemotron-3-super-120b-a12b',
+    is_live_llm: true,
+    success: true,
+    timestamp: '2026-12-16T12:00:00Z',
+  },
+  ...overrides,
+});
+
+describe('Phase 2 & 3: IntelligencePage Brief, Reliability Badge, Presets, Async Polling & Cold-Start Banner', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows cold-start banner on delayed /health, transitions to Backend live, and auto-dismisses', async () => {
+    vi.useFakeTimers();
+
+    let resolveHealth!: (val: any) => void;
+    const healthPromise = new Promise((resolve) => {
+      resolveHealth = resolve;
+    });
+    vi.spyOn(apiClient, 'pingHealth').mockReturnValue(healthPromise as any);
+
+    const onHealthChange = vi.fn();
+    const { unmount } = render(
+      <BackendWarmupBanner onHealthChange={onHealthChange} slowThresholdMs={1500} />
+    );
+
+    // Before 1.5s: banner stays hidden
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    // Advance past 1.5s slow threshold -> cold-start banner appears
+    await act(async () => {
+      vi.advanceTimersByTime(1600);
+    });
+    expect(
+      screen.getByText(/Waking up Render backend \(free tier cold start, ~20–40s\)/i)
+    ).toBeInTheDocument();
+
+    // Resolve /health -> transitions to "Backend live"
+    await act(async () => {
+      resolveHealth({
+        status: 'healthy',
+        service: 'paypilot',
+        llm_provider: 'nvidia',
+        model: 'nvidia/nemotron-3-super-120b-a12b',
+        is_live_llm: true,
+        timestamp: new Date().toISOString(),
+      });
+    });
+
+    expect(screen.getByText('Backend live')).toBeInTheDocument();
+    expect(onHealthChange).toHaveBeenCalledWith(true);
+
+    // Auto-dismiss after 2.5s
+    await act(async () => {
+      vi.advanceTimersByTime(2600);
+    });
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    unmount();
+  });
+
+  it('renders final_answer cleanly and displays Primary vs Failover Active reliability badge', async () => {
+    const primaryResp = makeAnalyzeResponse({
+      provider_used: 'nvidia-nemotron',
+      fallback_triggered: false,
+      llm_latency_ms: 840,
+    });
+    const failoverResp = makeAnalyzeResponse({
+      llm_provider: 'groq',
+      provider_used: 'groq',
+      fallback_triggered: true,
+      llm_latency_ms: 1420,
+    });
+
+    const analyzeSpy = vi
+      .spyOn(apiClient, 'analyze')
+      .mockResolvedValueOnce(primaryResp)
+      .mockResolvedValueOnce(failoverResp);
+
+    render(
+      <CurrencyProvider defaultCurrency="INR">
+        <IntelligencePage />
+      </CurrencyProvider>
+    );
+
+    // Switch to Real-Time Sync for direct analyze() check
+    fireEvent.click(screen.getByRole('button', { name: 'Real-Time Sync' }));
+    fireEvent.click(screen.getByRole('button', { name: /Execute Multi-Agent Pipeline/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Realized Revenue: INR 50,092,576\.66/)).toBeInTheDocument();
+    const badge1 = screen.getByTestId('reliability-badge');
+    expect(badge1).toHaveTextContent('Primary');
+    expect(badge1).toHaveTextContent('nvidia-nemotron');
+    expect(badge1).toHaveTextContent('840 ms');
+
+    // Run second analysis simulating Tier 2 failover
+    fireEvent.click(screen.getByRole('button', { name: /Execute Multi-Agent Pipeline/i }));
+    await waitFor(() => {
+      const badge2 = screen.getByTestId('reliability-badge');
+      expect(badge2).toHaveTextContent('Failover Active');
+      expect(badge2).toHaveTextContent('groq');
+      expect(badge2).toHaveTextContent('1.4s');
+    });
+
+    expect(analyzeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('clicking a demo preset triggers async job submission + polling and cleans up on unmount', async () => {
+    const presetText = 'Compare gateway decline rates and recommend routing adjustments.';
+    const completedPayload = makeAnalyzeResponse({ query: presetText });
+
+    const submitSpy = vi.spyOn(apiClient, 'submitJob').mockResolvedValue({
+      job_id: 'job_poll_123',
+      task_type: 'async_analysis',
+      client_id: 'merchant_enterprise_01',
+      role: 'analyst',
+      status: 'queued',
+      created_at: '2026-12-16T12:00:00Z',
+    });
+
+    const getJobSpy = vi
+      .spyOn(apiClient, 'getJobStrict')
+      .mockResolvedValueOnce({
+        job_id: 'job_poll_123',
+        task_type: 'async_analysis',
+        client_id: 'merchant_enterprise_01',
+        role: 'analyst',
+        status: 'running',
+        created_at: '2026-12-16T12:00:00Z',
+      })
+      .mockResolvedValueOnce({
+        job_id: 'job_poll_123',
+        task_type: 'async_analysis',
+        client_id: 'merchant_enterprise_01',
+        role: 'analyst',
+        status: 'completed',
+        created_at: '2026-12-16T12:00:00Z',
+        duration_ms: 450,
+        result: completedPayload as any,
+      });
+
+    const { unmount } = render(
+      <CurrencyProvider defaultCurrency="INR">
+        <IntelligencePage />
+      </CurrencyProvider>
+    );
+
+    const presetBtn = screen.getByRole('button', { name: presetText });
+    fireEvent.click(presetBtn);
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByText('Synthesized Executive Brief')).toBeInTheDocument();
+      },
+      { timeout: 6000 }
+    );
+
+    expect(getJobSpy).toHaveBeenCalledWith('job_poll_123', expect.any(AbortSignal));
+    unmount();
+  });
+
+  it('AuthContext defaults to analyst and SLOProvider skips /admin/slo with isAdminRestricted=true', async () => {
+    const sloSpy = vi.spyOn(apiClient, 'getSLOStatus');
+
+    const Probe = () => {
+      const { role } = useAuth();
+      const { isAdminRestricted, sloLoading, sloData } = useSLO();
+      return (
+        <div>
+          <span data-testid="auth-role">{role}</span>
+          <span data-testid="slo-restricted">{String(isAdminRestricted)}</span>
+          <span data-testid="slo-loading">{String(sloLoading)}</span>
+          <span data-testid="slo-data">{String(sloData)}</span>
+        </div>
+      );
+    };
+
+    render(
+      <AuthProvider>
+        <SLOProvider>
+          <Probe />
+        </SLOProvider>
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('slo-loading')).toHaveTextContent('false');
+    });
+    expect(screen.getByTestId('auth-role')).toHaveTextContent('analyst');
+    expect(screen.getByTestId('slo-restricted')).toHaveTextContent('true');
+    expect(screen.getByTestId('slo-data')).toHaveTextContent('null');
+    expect(sloSpy).not.toHaveBeenCalled();
+  });
+});

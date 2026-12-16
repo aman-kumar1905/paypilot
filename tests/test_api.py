@@ -122,3 +122,16 @@ def test_security_never_exposes_api_keys(client):
 
     r2 = client.post("/api/v1/analyze", json={"query": "Why did revenue drop?"})
     assert "nvapi-" not in r2.text
+
+
+def test_overview_analytics_endpoint(client):
+    """Verify GET /api/v1/analytics/overview computes deterministic live CSV metrics."""
+    response = client.get("/api/v1/analytics/overview")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["summary"]["total_transactions"] == 15000
+    assert data["summary"]["realized_revenue_inr"] > 0
+    assert data["summary"]["total_gross_volume_inr"] > data["summary"]["realized_revenue_inr"]
+    assert len(data["monthly_trend"]) >= 3
+    assert len(data["payment_methods"]) >= 4
+    assert len(data["recent_transactions"]) == 5

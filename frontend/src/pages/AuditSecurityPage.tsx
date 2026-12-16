@@ -28,14 +28,17 @@ import { LoadingSkeleton } from '../components/common/LoadingSkeleton';
 import { AuditEventSchema, AuditTrailResponse } from '../types/api';
 import { apiClient } from '../api/client';
 import { useSLO } from '../context/SLOContext';
+import { useAuth } from '../context/AuthContext';
 
 export const AuditSecurityPage: React.FC = () => {
+  const { role } = useAuth();
+  const isAdmin = role === 'admin';
   // ── SLO from shared context (no duplicate /admin/slo request) ────────────
-  const { sloData, sloLoading, sloError, refetchSLO, isHealthy, breachCount } = useSLO();
+  const { sloData, sloLoading, sloError, isAdminRestricted, refetchSLO, isHealthy, breachCount } = useSLO();
 
-  // ── Audit trail — fetched independently ──────────────────────────────────
+  // ── Audit trail — fetched independently (admin only) ─────────────────────
   const [auditData, setAuditData] = useState<AuditTrailResponse | null>(null);
-  const [auditLoading, setAuditLoading] = useState(true);
+  const [auditLoading, setAuditLoading] = useState(isAdmin);
   const [auditError, setAuditError] = useState<string | null>(null);
 
   // ── UI state ──────────────────────────────────────────────────────────────
@@ -45,6 +48,13 @@ export const AuditSecurityPage: React.FC = () => {
   const [isAuditRefreshing, setIsAuditRefreshing] = useState(false);
 
   const fetchAudit = useCallback(async (silent = false) => {
+    if (!isAdmin) {
+      setAuditData(null);
+      setAuditError(null);
+      setAuditLoading(false);
+      setIsAuditRefreshing(false);
+      return;
+    }
     if (!silent) setAuditLoading(true);
     else setIsAuditRefreshing(true);
     setAuditError(null);
@@ -58,7 +68,7 @@ export const AuditSecurityPage: React.FC = () => {
       setAuditLoading(false);
       setIsAuditRefreshing(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     fetchAudit();
@@ -132,7 +142,12 @@ export const AuditSecurityPage: React.FC = () => {
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
               SLO Overall Status
             </span>
-            {sloLoading ? (
+            {isAdminRestricted ? (
+              <h3 className="text-lg font-extrabold text-slate-500 mt-1 flex items-center gap-2">
+                <AlertCircle className="w-5 h-5" />
+                <span>Admin Required</span>
+              </h3>
+            ) : sloLoading ? (
               <div className="mt-2 flex items-center gap-2 text-slate-400">
                 <Loader2 className="w-5 h-5 animate-spin" />
                 <span className="text-sm">Loading…</span>
@@ -158,7 +173,9 @@ export const AuditSecurityPage: React.FC = () => {
             )}
           </div>
           <p className="text-xs text-slate-500 font-medium mt-3">
-            {sloLoading
+            {isAdminRestricted
+              ? 'Admin role required for live SLO telemetry'
+              : sloLoading
               ? 'Fetching from /admin/slo…'
               : sloError || !sloData
               ? 'Could not reach /admin/slo'
@@ -194,7 +211,9 @@ export const AuditSecurityPage: React.FC = () => {
               !p95SLO || p95SLO.status === 'HEALTHY' ? 'text-emerald-700' : 'text-red-600'
             }`}
           >
-            {p95SLO
+            {isAdminRestricted
+              ? 'Admin role required'
+              : p95SLO
               ? `Target ≤ ${p95SLO.target_value.toLocaleString()} ${p95SLO.unit} — ${p95SLO.status}`
               : 'Loading…'}
           </p>
@@ -221,7 +240,9 @@ export const AuditSecurityPage: React.FC = () => {
             )}
           </div>
           <p className="text-xs text-slate-500 font-medium mt-3">
-            {errorRateSLO
+            {isAdminRestricted
+              ? 'Admin role required'
+              : errorRateSLO
               ? `${errorRateSLO.details?.error_count ?? 0} errors / ${errorRateSLO.details?.total_requests ?? '?'} requests`
               : 'Loading…'}
           </p>
@@ -255,16 +276,19 @@ export const AuditSecurityPage: React.FC = () => {
               Service Level Objectives (SLO) Health
             </h3>
             <p className="text-xs text-slate-500">
-              Live from /admin/slo ·{' '}
-              {sloData ? `${totalSLOs} SLOs evaluated` : sloLoading ? 'loading…' : 'unavailable'}
+              {isAdminRestricted
+                ? 'Admin role required for live SLO telemetry'
+                : `Live from /admin/slo · ${sloData ? `${totalSLOs} SLOs evaluated` : sloLoading ? 'loading…' : 'unavailable'}`}
             </p>
           </div>
           {!sloLoading && (
             <Badge
-              variant={sloError || !sloData ? 'neutral' : isHealthy ? 'success' : 'error'}
+              variant={isAdminRestricted || sloError || !sloData ? 'neutral' : isHealthy ? 'success' : 'error'}
               size="md"
             >
-              {sloError || !sloData
+              {isAdminRestricted
+                ? 'Admin Restricted'
+                : sloError || !sloData
                 ? 'Unavailable'
                 : isHealthy
                 ? 'All Targets Met'
@@ -273,9 +297,16 @@ export const AuditSecurityPage: React.FC = () => {
           )}
         </div>
 
-        {sloLoading && <LoadingSkeleton rows={3} />}
+        {isAdminRestricted && (
+          <div className="flex items-center gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs font-medium text-slate-600">
+            <AlertCircle className="w-4 h-4 text-slate-400 flex-shrink-0" />
+            <span>Admin role required for live SLO telemetry. Switch role and configure an admin key in Settings to inspect live /admin/slo metrics.</span>
+          </div>
+        )}
 
-        {!sloLoading && (sloError || !sloData) && (
+        {!isAdminRestricted && sloLoading && <LoadingSkeleton rows={3} />}
+
+        {!isAdminRestricted && !sloLoading && (sloError || !sloData) && (
           <div className="flex items-center gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200 text-sm text-slate-500">
             <XCircle className="w-5 h-5 text-slate-400 flex-shrink-0" />
             <span>
@@ -388,13 +419,21 @@ export const AuditSecurityPage: React.FC = () => {
           </div>
         </div>
 
-        {auditLoading && (
+        {!isAdmin && (
+          <div className="p-8 text-center space-y-2 text-xs text-slate-500">
+            <AlertCircle className="w-6 h-6 text-slate-400 mx-auto" />
+            <p className="font-semibold text-slate-700">Admin role required for live audit telemetry</p>
+            <p>Active session is scoped to analyst privileges — /admin/audit is not queried.</p>
+          </div>
+        )}
+
+        {isAdmin && auditLoading && (
           <div className="p-6">
             <LoadingSkeleton rows={5} />
           </div>
         )}
 
-        {!auditLoading && auditError && (
+        {isAdmin && !auditLoading && auditError && (
           <div className="p-8 text-center space-y-3">
             <XCircle className="w-8 h-8 text-red-400 mx-auto" />
             <p className="text-sm font-semibold text-red-800">Failed to load audit events</p>
@@ -405,7 +444,7 @@ export const AuditSecurityPage: React.FC = () => {
           </div>
         )}
 
-        {!auditLoading && !auditError && (
+        {isAdmin && !auditLoading && !auditError && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>

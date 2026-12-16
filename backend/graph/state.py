@@ -54,3 +54,7 @@ class PayPilotState(TypedDict, total=False):
     executive_summary: Dict[str, Any]
     final_answer: Optional[str]
     errors: List[str]
+    provider_used: str
+    fallback_triggered: bool
+    llm_latency_ms: int
+    llm_telemetry: Dict[str, Any]

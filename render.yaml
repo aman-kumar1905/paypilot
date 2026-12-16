@@ -23,13 +23,13 @@ services:
       - key: LLM_PROVIDER
         value: nvidia
       - key: NVIDIA_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: SUPERVISOR_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: AGGREGATOR_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: RECOVERY_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: NVIDIA_BASE_URL
         value: https://integrate.api.nvidia.com/v1
       - key: LLM_REQUEST_TIMEOUT
@@ -44,7 +44,13 @@ services:
         value: "true"
       - key: RATE_LIMIT_ENABLED
         value: "true"
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://paypilot-frontend-cptp.onrender.com
       - key: NVIDIA_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
         sync: false
 
   # ----------------------------------------------------------------------------

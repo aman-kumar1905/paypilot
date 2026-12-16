@@ -15,15 +15,13 @@ import {
   HealthResponse,
   JobListResponse,
   JobResponse,
+  OverviewAnalyticsResponse,
   PrioritizedActionItem,
   ReadinessResponse,
   SLOResponseSchema,
 } from '../types/api';
 import {
-  MOCK_AUDIT_LOGS,
-  MOCK_CONFIG_DIAGNOSTICS,
   MOCK_JOBS,
-  MOCK_SLO_STATUS,
 } from './mockData';
 
 const DEFAULT_PROD_API_URL = 'https://paypilot-pjye.onrender.com';
@@ -119,6 +117,18 @@ class PayPilotApiClient {
   }
 
   /**
+   * Strict Health Liveness Probe (throws on failure — used for cold-start detection).
+   */
+  async pingHealth(signal?: AbortSignal): Promise<HealthResponse> {
+    const res = await fetch(`${BASE_URL}/health`, {
+      headers: this.getHeaders(),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Health check failed: ${res.status}`);
+    return await res.json();
+  }
+
+  /**
    * Health Liveness Probe
    */
   async getHealth(): Promise<HealthResponse> {
@@ -180,12 +190,13 @@ class PayPilotApiClient {
    * must surface as a visible error to the caller, never as a silently substituted fake
    * analysis result (see IntelligencePage's error state handling).
    */
-  async analyze(query: string): Promise<AnalyzeResponse> {
+  async analyze(query: string, signal?: AbortSignal): Promise<AnalyzeResponse> {
     await ensureSessionToken();
     const res = await fetch(`${BASE_URL}/api/v1/analyze`, {
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify({ query: query.trim() }),
+      signal,
     });
 
     if (!res.ok) {
@@ -205,7 +216,8 @@ class PayPilotApiClient {
     query: string,
     idempotencyKey?: string,
     taskType: string = 'async_analysis',
-    metadata?: Record<string, any>
+    metadata?: Record<string, any>,
+    signal?: AbortSignal
   ) : Promise<JobResponse> {
     await ensureSessionToken();
     const customHeaders: Record<string, string> = {};
@@ -221,6 +233,7 @@ class PayPilotApiClient {
         task_type: taskType,
         ...(metadata ? { metadata } : {}),
       }),
+      signal,
     });
 
     if (!res.ok) {
@@ -332,6 +345,22 @@ class PayPilotApiClient {
   }
 
   /**
+   * Strict Background Job Polling Lookup (never falls back to mock data).
+   */
+  async getJobStrict(jobId: string, signal?: AbortSignal): Promise<JobResponse> {
+    await ensureSessionToken();
+    const res = await fetch(`${BASE_URL}/api/v1/jobs/${jobId}`, {
+      headers: this.getHeaders(),
+      signal,
+    });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Get job failed: ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  /**
    * Get Background Job by ID
    */
   async getJob(jobId: string): Promise<JobResponse> {
@@ -351,63 +380,70 @@ class PayPilotApiClient {
   }
 
   /**
-   * Get Compliance Audit Trail
+   * Live CSV Overview Analytics (requires analyst session or API key).
+   */
+  async getOverviewAnalytics(signal?: AbortSignal): Promise<OverviewAnalyticsResponse> {
+    await ensureSessionToken();
+    const res = await fetch(`${BASE_URL}/api/v1/analytics/overview`, {
+      headers: this.getHeaders(),
+      signal,
+    });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Overview analytics failed: ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  /**
+   * Get Compliance Audit Trail (admin only — throws on error, never returns mock data)
    */
   async getAuditTrail(limit = 50, offset = 0, eventType?: string): Promise<AuditTrailResponse> {
-    try {
-      await ensureSessionToken();
-      const params = new URLSearchParams();
-      params.set('limit', limit.toString());
-      params.set('offset', offset.toString());
-      if (eventType) params.set('event_type', eventType);
+    await ensureSessionToken();
+    const params = new URLSearchParams();
+    params.set('limit', limit.toString());
+    params.set('offset', offset.toString());
+    if (eventType) params.set('event_type', eventType);
 
-      const res = await fetch(`${BASE_URL}/admin/audit?${params.toString()}`, {
-        headers: this.getHeaders(),
-      });
+    const res = await fetch(`${BASE_URL}/admin/audit?${params.toString()}`, {
+      headers: this.getHeaders(),
+    });
 
-      if (!res.ok) throw new Error(`Audit log retrieval failed: ${res.status}`);
-      return await res.json();
-    } catch {
-      return {
-        total_events_retained: MOCK_AUDIT_LOGS.length,
-        limit,
-        offset,
-        events: MOCK_AUDIT_LOGS,
-        timestamp: new Date().toISOString(),
-      };
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Audit log retrieval failed: ${res.status}`);
     }
+    return await res.json();
   }
 
   /**
-   * Get Service Level Objective (SLO) Health
+   * Get Service Level Objective (SLO) Health (admin only — throws on error, never returns mock data)
    */
   async getSLOStatus(): Promise<SLOResponseSchema> {
-    try {
-      await ensureSessionToken();
-      const res = await fetch(`${BASE_URL}/admin/slo`, {
-        headers: this.getHeaders(),
-      });
-      if (!res.ok) throw new Error(`SLO evaluation failed: ${res.status}`);
-      return await res.json();
-    } catch {
-      return MOCK_SLO_STATUS;
+    await ensureSessionToken();
+    const res = await fetch(`${BASE_URL}/admin/slo`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `SLO evaluation failed: ${res.status}`);
     }
+    return await res.json();
   }
 
   /**
-   * Get Configuration & Deployment Diagnostics
+   * Get Configuration & Deployment Diagnostics (admin only — throws on error, never returns mock data)
    */
   async getConfigDiagnostics(): Promise<ConfigDiagnosticsSchema> {
-    try {
-      await ensureSessionToken();
-      const res = await fetch(`${BASE_URL}/admin/config`, {
-        headers: this.getHeaders(),
-      });
-      if (!res.ok) throw new Error(`Config diagnostics failed: ${res.status}`);
-      return await res.json();
-    } catch {
-      return MOCK_CONFIG_DIAGNOSTICS;
+    await ensureSessionToken();
+    const res = await fetch(`${BASE_URL}/admin/config`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || `Config diagnostics failed: ${res.status}`);
     }
+    return await res.json();
   }
 }
 

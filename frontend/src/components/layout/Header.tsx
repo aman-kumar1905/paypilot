@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useCurrency, CURRENCY_CONFIGS } from '../../context/CurrencyContext';
 import { useSLO } from '../../context/SLOContext';
+import { useAuth } from '../../context/AuthContext';
 import { CurrencyCode } from '../../types/api';
 
 interface HeaderProps {
@@ -28,7 +29,8 @@ export const Header: React.FC<HeaderProps> = ({
   isBackendHealthy = true,
 }) => {
   const { currency, setCurrency, config } = useCurrency();
-  const { sloData, sloLoading, sloError, isHealthy, breachCount } = useSLO();
+  const { role } = useAuth();
+  const { sloData, sloLoading, sloError, isAdminRestricted, isHealthy, breachCount } = useSLO();
   const [currencyDropdownOpen, setCurrencyDropdownOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
@@ -42,6 +44,18 @@ export const Header: React.FC<HeaderProps> = ({
 
   // Derive notification content from live SLO — no hardcoded values
   const renderSLONotification = () => {
+    if (isAdminRestricted) {
+      return (
+        <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-50">
+          <Shield className="w-4 h-4 text-slate-400 mt-0.5 flex-shrink-0" />
+          <div>
+            <p className="text-xs font-semibold text-slate-700">Admin role required for live SLO telemetry</p>
+            <p className="text-[10px] text-slate-400">Active session is scoped to analyst access</p>
+          </div>
+        </div>
+      );
+    }
+
     if (sloLoading) {
       return (
         <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-50">
@@ -112,7 +126,9 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   // Derive the notification bell color from live data
-  const bellBadgeColor = sloLoading
+  const bellBadgeColor = isAdminRestricted
+    ? 'bg-slate-400'
+    : sloLoading
     ? 'bg-slate-400'
     : sloError || !sloData
     ? 'bg-slate-400'
@@ -240,7 +256,9 @@ export const Header: React.FC<HeaderProps> = ({
                         : 'bg-emerald-100 text-emerald-800'
                     }`}
                   >
-                    {sloLoading
+                    {isAdminRestricted
+                      ? 'Analyst Mode'
+                      : sloLoading
                       ? 'Loading…'
                       : sloError || !sloData
                       ? 'Unavailable'
@@ -277,8 +295,12 @@ export const Header: React.FC<HeaderProps> = ({
             PA
           </div>
           <div className="hidden md:block text-left">
-            <p className="text-xs font-bold text-slate-900 leading-tight">PayPilot Admin</p>
-            <p className="text-[10px] text-slate-400 font-medium">Head of Payments</p>
+            <p className="text-xs font-bold text-slate-900 leading-tight">
+              {role === 'admin' ? 'PayPilot Admin' : 'PayPilot Analyst'}
+            </p>
+            <p className="text-[10px] text-slate-400 font-medium">
+              {role === 'admin' ? 'Administrator' : 'Demo Session'}
+            </p>
           </div>
         </div>
       </div>

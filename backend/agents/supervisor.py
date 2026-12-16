@@ -15,8 +15,11 @@ from typing import List, Optional
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from backend.graph.state import PayPilotState, SupervisorDecision
-from backend.agents.llm_factory import get_llm
-from backend.config import LLM_MAX_RETRIES
+from backend.agents.llm_factory import (
+    AllLLMProvidersFailedError,
+    get_llm,
+    invoke_agent_llm,
+)
 from backend.observability.tracing import trace_span
 
 logger = logging.getLogger(__name__)
@@ -165,50 +168,47 @@ def supervisor_node(state: PayPilotState) -> PayPilotState:
         state["required_agents"] = []
         return state
 
-    llm = get_llm(node_type="supervisor", temperature=0.0, max_tokens=256)
     decision: Optional[SupervisorDecision] = None
 
-
-
-    if llm is not None:
-        from backend.utils.resilience import execute_with_retry, nvidia_circuit_breaker
-        from backend.observability.metrics import record_retry
-
-        if not nvidia_circuit_breaker.can_execute():
-            logger.warning("NVIDIA circuit breaker is OPEN; bypassing LLM routing directly to deterministic heuristic.")
-        else:
-            t_llm = time.perf_counter()
-            try:
-                prompt_content = (
-                    f"{SUPERVISOR_SYSTEM_PROMPT}\n\n"
-                    f"Merchant Query: {query}\n\n"
-                    f'Respond ONLY with valid JSON in this exact structure: {{"intent": "<category>", "required_agents": ["<agent_name>", ...]}}'
+    t_llm = time.perf_counter()
+    try:
+        prompt_content = (
+            f"{SUPERVISOR_SYSTEM_PROMPT}\n\n"
+            f"Merchant Query: {query}\n\n"
+            f'Respond ONLY with valid JSON in this exact structure: {{"intent": "<category>", "required_agents": ["<agent_name>", ...]}}'
+        )
+        messages = [
+            SystemMessage(content="You are PayPilot's Supervisor Agent. Return only valid raw JSON without markdown wrapping."),
+            HumanMessage(content=prompt_content),
+        ]
+        llm_res = invoke_agent_llm(
+            module_get_llm=get_llm,
+            messages=messages,
+            node_type="supervisor",
+            temperature=0.0,
+            max_tokens=256,
+        )
+        if llm_res is not None:
+            raw_res, used_provider, _used_model = llm_res
+            lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+            content = getattr(raw_res, "content", str(raw_res))
+            decision = _parse_llm_json_response(content)
+            if decision:
+                logger.info(
+                    f"Supervisor LLM routing succeeded via '{used_provider}': "
+                    f"intent='{decision.intent}', agents={decision.required_agents}"
                 )
-
-                def _call_llm():
-                    return llm.invoke([
-                        SystemMessage(content="You are PayPilot's Supervisor Agent. Return only valid raw JSON without markdown wrapping."),
-                        HumanMessage(content=prompt_content),
-                    ])
-
-                raw_res = execute_with_retry(_call_llm, max_retries=LLM_MAX_RETRIES, on_retry=lambda att, exc, d: record_retry())
-                lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-                content = getattr(raw_res, "content", str(raw_res))
-                decision = _parse_llm_json_response(content)
-                if decision:
-                    nvidia_circuit_breaker.record_success()
-                    record_llm_call(duration_ms=lat_ms, success=True, is_timeout=False, is_fallback=False)
-                    logger.info(f"Supervisor NVIDIA LLM routing succeeded: intent='{decision.intent}', agents={decision.required_agents}")
-                else:
-                    record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
-                    record_error("routing_error")
-            except Exception as e:
-                lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-                nvidia_circuit_breaker.record_failure()
-                is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-                record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
-                record_error("timeout" if is_timeout else "provider_error")
-                logger.warning(f"NVIDIA LLM routing notice ({e}), falling back to deterministic heuristic.")
+            else:
+                record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
+                record_error("routing_error")
+    except AllLLMProvidersFailedError:
+        raise
+    except Exception as e:
+        lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+        is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
+        record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
+        record_error("timeout" if is_timeout else "provider_error")
+        logger.warning(f"Supervisor LLM routing notice ({type(e).__name__}), falling back to deterministic heuristic.")
 
     # Stage 3: Deterministic Heuristic Fallback
     if decision is None:

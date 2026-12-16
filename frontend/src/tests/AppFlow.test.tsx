@@ -1,18 +1,63 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from '../App';
+import { apiClient } from '../api/client';
 
 describe('PayPilot Application End-to-End Screen Verification', () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.restoreAllMocks();
   });
 
-  it('1. Overview Screen: Renders all KPI cards, AI briefing, Trajectory chart, and Recent Transactions', () => {
+  it('1. Overview Screen: Renders loading skeleton and live CSV KPI cards, briefing, trajectory chart, and recent transactions', async () => {
+    vi.spyOn(apiClient, 'getOverviewAnalytics').mockResolvedValueOnce({
+      summary: {
+        total_gross_volume_inr: 62747485.83,
+        realized_revenue_inr: 50092576.66,
+        gross_failed_value_inr: 12654909.17,
+        overall_success_rate_pct: 81.71,
+        recoverable_opportunity_inr: 3488251.64,
+        total_transactions: 15000,
+        successful_transactions: 12257,
+        failed_transactions: 2743,
+        mobile_conversion_rate_pct: 80.66,
+        desktop_conversion_rate_pct: 85.11,
+        mobile_desktop_gap_pct: 4.45,
+      },
+      monthly_trend: [
+        { period: '2025-11', gross_volume_inr: 20000000, realized_revenue_inr: 17000000, recoverable_inr: 2100000, success_rate_pct: 85.0 },
+        { period: '2025-12', gross_volume_inr: 21000000, realized_revenue_inr: 17200000, recoverable_inr: 2660000, success_rate_pct: 81.9 },
+      ],
+      payment_methods: [
+        { method: 'UPI', share_pct: 52.0, success_rate_pct: 79.4, lost_inr: 6500000, total_attempts: 7800 },
+        { method: 'Credit_Card', share_pct: 24.0, success_rate_pct: 84.5, lost_inr: 2800000, total_attempts: 3600 },
+      ],
+      recent_transactions: [
+        {
+          transaction_id: 'TXN_115000',
+          timestamp: '2026-02-17 23:45:00',
+          merchant_id: 'mer_paypilot_01',
+          customer_id: 'CUST_00101',
+          amount: 4250.0,
+          payment_method: 'UPI',
+          payment_status: 'SUCCESS',
+          failure_reason: 'None',
+          device_type: 'Mobile_Android',
+          customer_type: 'RETURNING',
+          product_category: 'Fashion',
+          refund_status: 'NO_REFUND',
+          checkout_step_reached: 'PAYMENT_COMPLETED',
+        },
+      ],
+      timestamp: '2026-12-16T12:00:00Z',
+    });
+
     render(<App />);
 
-    // Header & Titles
     expect(screen.getByText('Financial Overview')).toBeInTheDocument();
-    expect(screen.getByText('Autonomous Executive Briefing')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Autonomous Executive Briefing')).toBeInTheDocument();
+    });
 
     // 4 Core KPI Titles
     expect(screen.getByText('Total Gross Volume')).toBeInTheDocument();
@@ -24,9 +69,7 @@ describe('PayPilot Application End-to-End Screen Verification', () => {
     expect(screen.getByText('Revenue & Recovery Trajectory')).toBeInTheDocument();
     expect(screen.getByText('Payment Gateway Health')).toBeInTheDocument();
     expect(screen.getByText('Recent Transactions')).toBeInTheDocument();
-
-    // Check recent transaction rows
-    expect(screen.getAllByText('txn_984729103841').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('TXN_115000').length).toBeGreaterThan(0);
   });
 
   it('2. Transactions Screen: Handles search, status filtering, and opens the Diagnostic Drawer', async () => {

@@ -11,6 +11,10 @@ from typing import Any, Dict, List, Union
 SECRET_PATTERNS = [
     # NVIDIA API Keys (nvapi-...)
     re.compile(r"nvapi-[A-Za-z0-9_\-]{16,}", re.IGNORECASE),
+    # Groq API Keys (gsk_...)
+    re.compile(r"gsk_[A-Za-z0-9_\-]{16,}", re.IGNORECASE),
+    # Google / Gemini API Keys (AIza...)
+    re.compile(r"AIza[0-9A-Za-z_\-]{20,}"),
     # OpenAI / generic secret keys (sk-...)
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}", re.IGNORECASE),
     # PayPilot test/prod keys (paypilot-...)
@@ -34,6 +38,8 @@ SENSITIVE_KEY_NAMES = {
     "password",
     "secret",
     "nvidia_api_key",
+    "groq_api_key",
+    "gemini_api_key",
     "paypilot_api_key",
     "paypilot_admin_key",
     "redis_url",

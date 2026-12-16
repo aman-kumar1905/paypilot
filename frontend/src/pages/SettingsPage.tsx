@@ -30,13 +30,19 @@ export const SettingsPage: React.FC = () => {
   const [configData, setConfigData] = useState<ConfigDiagnosticsSchema | null>(null);
   const [isLoadingConfig, setIsLoadingConfig] = useState(true);
 
-  // Fetch real config from backend on mount
+  // Fetch real config from backend on mount only when admin role is active
   useEffect(() => {
+    if (role !== 'admin') {
+      setConfigData(null);
+      setIsLoadingConfig(false);
+      return;
+    }
+    setIsLoadingConfig(true);
     apiClient.getConfigDiagnostics()
       .then((data) => setConfigData(data))
       .catch(() => setConfigData(null))
       .finally(() => setIsLoadingConfig(false));
-  }, []);
+  }, [role]);
 
   const teamMembers = [
     {
@@ -294,7 +300,11 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {isLoadingConfig ? (
+        {role !== 'admin' ? (
+          <p className="text-xs text-slate-500 mt-2">
+            Admin role required for live configuration diagnostics (/admin/config).
+          </p>
+        ) : isLoadingConfig ? (
           <LoadingSkeleton rows={2} />
         ) : configData ? (
           <>

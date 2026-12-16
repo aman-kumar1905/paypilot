@@ -25,18 +25,20 @@ from backend.api.schemas import (
     SLOResponseSchema,
     SLOBreachSchema,
     ConfigDiagnosticsSchema,
+    OverviewAnalyticsResponse,
+    OverviewMonthlyPoint,
+    OverviewPaymentMethodHealth,
+    OverviewSummarySchema,
+    OverviewTransactionItem,
 )
-from backend.agents.llm_factory import get_llm_info
+from backend.agents.llm_factory import AllLLMProvidersFailedError, get_llm_info
 from backend.config import (
     DATA_PATH,
     MAX_QUERY_LENGTH,
     NVIDIA_MODEL,
-    SUPERVISOR_MODEL,
-    AGGREGATOR_MODEL,
-    RECOVERY_MODEL,
     get_config_diagnostics,
 )
-from backend.graph.run import run_pipeline
+from backend.graph.run import build_analysis_payload, run_pipeline
 from backend.jobs import (
     JobQueueFullError,
     JobRunnerDrainingError,
@@ -68,64 +70,6 @@ from backend.security.quotas import get_quota_manager
 logger = logging.getLogger("paypilot.api")
 
 router = APIRouter()
-
-
-
-def _extract_revenue_leaks(evidence: Dict[str, Any]) -> List[str]:
-    """Extracts human-readable summary of identified revenue leaks from evidence."""
-    leaks = []
-    if "payment" in evidence:
-        pay = evidence["payment"]
-        worst_m = pay.get("highest_failure_method", {})
-        reasons = pay.get("top_overall_failure_reasons", [])
-        if worst_m and worst_m.get("method"):
-            leaks.append(
-                f"Payment Method Friction: {worst_m['method']} failure rate is {worst_m.get('failure_rate_pct', 0)}%."
-            )
-        if reasons:
-            r0 = reasons[0]
-            cnt = r0.get("count", r0.get("failure_count", 0))
-            loss = r0.get("lost_revenue_inr", r0.get("lost_amount_inr", 0.0))
-            leaks.append(
-                f"Technical Drop-off: '{r0.get('failure_reason', 'Unknown')}' ({cnt} txns, INR {loss:,.2f} lost)."
-            )
-
-    if "checkout" in evidence:
-        chk = evidence["checkout"]
-        gap = chk.get("mobile_desktop_conversion_gap_pct", 0.0)
-        if gap > 0:
-            leaks.append(f"Device Conversion Gap: Mobile checkout conversion lags Desktop by {gap}%.")
-
-    if "customer" in evidence:
-        high_ref = evidence["customer"].get("highest_refund_category", {})
-        if high_ref and high_ref.get("category"):
-            leaks.append(
-                f"Refund Anomaly: {high_ref['category']} product category shows an elevated refund rate of {high_ref.get('refund_rate_pct', 0)}%."
-            )
-
-    return leaks if leaks else ["No critical revenue leaks detected."]
-
-
-def _extract_executive_recommendation(
-    actions: List[Dict[str, Any]],
-    final_answer: str,
-) -> str:
-    """Extracts or constructs a concise executive recommendation."""
-    if actions:
-        p1 = actions[0]
-        rec = f"Execute P1 ({p1.get('action', 'Immediate Action')}) as primary priority to recover an estimated INR {p1.get('estimated_revenue_impact_inr', 0.0):,.2f} ({p1.get('effort', 'Medium')} Effort, {p1.get('urgency', 'High')} Urgency)."
-        if len(actions) > 1:
-            p2 = actions[1]
-            rec += f" Follow with P2 ({p2.get('action', 'Secondary Action')}) to unlock an additional estimated INR {p2.get('estimated_revenue_impact_inr', 0.0):,.2f}."
-        return rec
-
-    # Fallback to search in final answer
-    if "EXECUTIVE RECOMMENDATION" in final_answer:
-        parts = final_answer.split("EXECUTIVE RECOMMENDATION")
-        if len(parts) > 1:
-            return parts[1].strip().lstrip("-").strip()
-
-    return "Maintain continuous monitoring across active payment gateways and checkout funnels."
 
 
 @router.get(
@@ -278,6 +222,143 @@ async def acquire_session_token(
         "expires_in_seconds": SESSION_TOKEN_TTL_SECONDS,
         "granted_role": "analyst",
     }
+
+
+_OVERVIEW_CACHE: Dict[str, Any] = {"df_id": None, "count": -1, "payload": None}
+
+
+def reset_overview_cache() -> None:
+    """Clears cached overview analytics payload (for tests/reloads)."""
+    _OVERVIEW_CACHE["df_id"] = None
+    _OVERVIEW_CACHE["count"] = -1
+    _OVERVIEW_CACHE["payload"] = None
+
+
+@router.get(
+    "/api/v1/analytics/overview",
+    response_model=OverviewAnalyticsResponse,
+    responses={
+        200: {"model": OverviewAnalyticsResponse, "description": "Live deterministic overview KPIs, trends, and recent transactions"},
+        401: {"model": ErrorResponse, "description": "Authentication required"},
+        403: {"model": ErrorResponse, "description": "Forbidden"},
+    },
+    tags=["Analysis"],
+    summary="Get Live CSV Overview Analytics",
+    description="Computes deterministic KPIs, monthly trajectory, payment method health, and recent transactions from the active dataset.",
+)
+async def get_overview_analytics(
+    user: AuthenticatedUser = Depends(require_analyst),
+) -> OverviewAnalyticsResponse:
+    """Returns deterministic overview analytics computed from merchant_transactions.csv."""
+    from backend.tools.analytics import (
+        get_business_health_summary,
+        get_conversion_by_device,
+        get_revenue_by_payment_method,
+        get_revenue_trend,
+        load_transaction_data,
+    )
+
+    df = load_transaction_data()
+    if _OVERVIEW_CACHE["payload"] is not None and _OVERVIEW_CACHE["df_id"] == id(df) and _OVERVIEW_CACHE["count"] == len(df):
+        cached = _OVERVIEW_CACHE["payload"]
+        return OverviewAnalyticsResponse(**cached)
+
+    health = get_business_health_summary(df)
+    monthly_raw = get_revenue_trend(df=df, frequency="M")
+    methods_raw = get_revenue_by_payment_method(df)
+    devices_raw = get_conversion_by_device(df)
+
+    realized_rev = float(health.get("total_realized_revenue_inr", 0.0))
+    failed_val = float(health.get("gross_failed_value_inr", 0.0))
+    total_gross = round(realized_rev + failed_val, 2)
+
+    mobile_txns = 0
+    mobile_success = 0
+    desktop_txns = 0
+    desktop_success = 0
+    for dev_name, stats in devices_raw.items():
+        if "Mobile" in dev_name:
+            mobile_txns += int(stats.get("total_attempts", 0))
+            mobile_success += int(stats.get("successful_count", 0))
+        elif dev_name == "Desktop":
+            desktop_txns += int(stats.get("total_attempts", 0))
+            desktop_success += int(stats.get("successful_count", 0))
+
+    mobile_conv = round((mobile_success / mobile_txns) * 100, 2) if mobile_txns > 0 else 0.0
+    desktop_conv = round((desktop_success / desktop_txns) * 100, 2) if desktop_txns > 0 else 0.0
+    gap_pct = round(desktop_conv - mobile_conv, 2)
+
+    summary = OverviewSummarySchema(
+        total_gross_volume_inr=total_gross,
+        realized_revenue_inr=realized_rev,
+        gross_failed_value_inr=failed_val,
+        overall_success_rate_pct=float(health.get("payment_success_rate_pct", 0.0)),
+        recoverable_opportunity_inr=float(health.get("recoverable_opportunity_inr", 0.0)),
+        total_transactions=int(health.get("total_transaction_attempts", len(df))),
+        successful_transactions=int(health.get("successful_transactions", 0)),
+        failed_transactions=int(health.get("failed_transactions", 0)),
+        mobile_conversion_rate_pct=mobile_conv,
+        desktop_conversion_rate_pct=desktop_conv,
+        mobile_desktop_gap_pct=gap_pct,
+    )
+
+    monthly_trend = [
+        OverviewMonthlyPoint(
+            period=str(pt["period"]),
+            gross_volume_inr=round(float(pt["realized_revenue"]) + float(pt["lost_failed_revenue"]), 2),
+            realized_revenue_inr=float(pt["realized_revenue"]),
+            recoverable_inr=round(float(pt["lost_failed_revenue"]) * 0.70, 2),
+            success_rate_pct=float(pt["success_rate_pct"]),
+        )
+        for pt in monthly_raw
+    ]
+
+    total_attempts = max(1, int(len(df)))
+    payment_methods = sorted(
+        [
+            OverviewPaymentMethodHealth(
+                method=m_name,
+                share_pct=round((int(m_stats["total_attempts"]) / total_attempts) * 100, 1),
+                success_rate_pct=float(m_stats["success_rate_pct"]),
+                lost_inr=float(m_stats["lost_failed_value"]),
+                total_attempts=int(m_stats["total_attempts"]),
+            )
+            for m_name, m_stats in methods_raw.items()
+        ],
+        key=lambda item: item.share_pct,
+        reverse=True,
+    )
+
+    recent_df = df.sort_values(by="timestamp", ascending=False).head(5) if "timestamp" in df.columns else df.tail(5)
+    recent_transactions = [
+        OverviewTransactionItem(
+            transaction_id=str(row["transaction_id"]),
+            timestamp=str(row["timestamp"]),
+            merchant_id=str(row["merchant_id"]),
+            customer_id=str(row["customer_id"]),
+            amount=float(row["amount"]),
+            payment_method=str(row["payment_method"]),
+            payment_status=str(row["payment_status"]),
+            failure_reason=str(row["failure_reason"]),
+            device_type=str(row["device_type"]),
+            customer_type=str(row["customer_type"]),
+            product_category=str(row["product_category"]),
+            refund_status=str(row["refund_status"]),
+            checkout_step_reached=str(row["checkout_step_reached"]),
+        )
+        for _, row in recent_df.iterrows()
+    ]
+
+    response_obj = OverviewAnalyticsResponse(
+        summary=summary,
+        monthly_trend=monthly_trend,
+        payment_methods=payment_methods,
+        recent_transactions=recent_transactions,
+    )
+    _OVERVIEW_CACHE["df_id"] = id(df)
+    _OVERVIEW_CACHE["count"] = len(df)
+    _OVERVIEW_CACHE["payload"] = response_obj.model_dump()
+    return response_obj
 
 
 
@@ -984,6 +1065,7 @@ async def deploy_recommendation(
         403: {"model": ErrorResponse, "description": "Forbidden"},
         422: {"model": ErrorResponse, "description": "Validation error"},
         500: {"model": ErrorResponse, "description": "Internal workflow error"},
+        503: {"model": ErrorResponse, "description": "All configured LLM providers failed"},
     },
     tags=["Analysis"],
     summary="Execute Agentic Revenue Recovery Analysis",
@@ -1049,95 +1131,62 @@ async def analyze_merchant_query(
         import asyncio
         result = await asyncio.to_thread(run_pipeline, cleaned_query)
 
-        # 4. Measure duration
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-        llm_info = get_llm_info()
-
-        # 5. Extract structured fields from state
-        intent = result.get("intent", "general_business_analysis")
-        raw_request.state.intent = intent
-        executed_agents = result.get("executed_agents", [])
-        raw_request.state.executed_agents = executed_agents
-        raw_request.state.llm_provider = llm_info.get("active_provider", "nvidia")
-        active_model_str = llm_info.get("active_model", NVIDIA_MODEL)
-        raw_request.state.model = active_model_str
-        raw_request.state.fallback_used = not llm_info.get("is_live_llm", False)
-
-        node_models_dict = {
-            "supervisor": llm_info.get("supervisor_model", SUPERVISOR_MODEL),
-            "aggregator": llm_info.get("aggregator_model", AGGREGATOR_MODEL),
-            "recovery": llm_info.get("recovery_model", RECOVERY_MODEL),
-        } if llm_info.get("is_live_llm") else None
-
-        evidence = result.get("evidence", {}) or {}
-        analysis = result.get("analysis", {}) or {}
-        key_facts = analysis.get("key_facts", {})
-        raw_actions = result.get("priority_actions", []) or result.get("recovery_actions", [])
-        final_answer = result.get("final_answer", "") or ""
-        estimated_recovery = result.get("estimated_recovery", {}) or {}
-
-        # Format prioritized actions into Pydantic models
-        prioritized_items: List[PrioritizedActionItem] = []
-        for a in raw_actions:
-            prioritized_items.append(
-                PrioritizedActionItem(
-                    rank=a.get("rank", len(prioritized_items) + 1),
-                    action=a.get("action", "Action Item"),
-                    problem=a.get("problem", "Identified friction point"),
-                    affected_area=a.get("affected_area", "Payment Operations"),
-                    estimated_revenue_impact_inr=float(a.get("estimated_revenue_impact_inr", 0.0)),
-                    observed_loss_inr=float(a.get("observed_loss_inr", 0.0)),
-                    confidence=float(a.get("confidence", 0.8)),
-                    effort=a.get("effort", "Medium"),
-                    urgency=a.get("urgency", "Medium"),
-                    priority_score=float(a.get("priority_score", 0.0)),
-                    reasoning=a.get("reasoning", ""),
-                    metrics=a.get("metrics"),
-                )
-            )
-
-        # Generate summary lists
-        revenue_leaks = _extract_revenue_leaks(evidence)
-        exec_recommendation = _extract_executive_recommendation(raw_actions, final_answer)
-
-        # Compile execution metadata
         trace_id = getattr(raw_request.state, "trace_id", None)
-        meta = ExecutionMetadata(
+
+        payload = build_analysis_payload(
+            query=cleaned_query,
+            result=result,
+            duration_ms=duration_ms,
             request_id=request_id,
             trace_id=trace_id,
-            query=cleaned_query,
-            detected_intent=intent,
-            executed_agents=executed_agents,
-            execution_duration_ms=duration_ms,
-            llm_provider=llm_info.get("active_provider", "nvidia"),
-            model=active_model_str,
-            node_models=node_models_dict,
-            is_live_llm=llm_info.get("is_live_llm", False),
-            success=True,
         )
 
+        # Populate request telemetry state for middleware audit & metrics
+        raw_request.state.intent = payload["intent"]
+        raw_request.state.executed_agents = payload["agents_participated"]
+        raw_request.state.llm_provider = payload["llm_provider"]
+        raw_request.state.model = payload["model"]
+        raw_request.state.fallback_used = payload["fallback_triggered"] or (not payload["is_live_llm"])
+
+        prioritized_items = [PrioritizedActionItem(**item) for item in payload["prioritized_actions"]]
+        meta = ExecutionMetadata(**payload["execution_metadata"])
+
         logger.info(
-            f"[{request_id}][{trace_id}] Analysis completed in {duration_ms}ms | Intent: '{intent}' | "
-            f"Agents: {executed_agents} | Actions: {len(prioritized_items)}"
+            f"[{request_id}][{trace_id}] Analysis completed in {duration_ms}ms | Intent: '{payload['intent']}' | "
+            f"Provider: '{payload['provider_used']}' (fallback={payload['fallback_triggered']}, llm_ms={payload['llm_latency_ms']}) | "
+            f"Agents: {payload['agents_participated']} | Actions: {len(prioritized_items)}"
         )
 
         return AnalyzeResponse(
-            query=cleaned_query,
-            intent=intent,
-            agents_participated=executed_agents,
-            key_facts=key_facts,
-            revenue_leaks=revenue_leaks,
+            query=payload["query"],
+            intent=payload["intent"],
+            agents_participated=payload["agents_participated"],
+            key_facts=payload["key_facts"],
+            revenue_leaks=payload["revenue_leaks"],
             prioritized_actions=prioritized_items,
-            executive_recommendation=exec_recommendation,
-            final_answer=final_answer,
-            estimated_recovery=estimated_recovery,
-            llm_provider=llm_info.get("active_provider", "nvidia"),
-            model=active_model_str,
-            node_models=node_models_dict,
-            is_live_llm=llm_info.get("is_live_llm", False),
+            executive_recommendation=payload["executive_recommendation"],
+            final_answer=payload["final_answer"],
+            estimated_recovery=payload["estimated_recovery"],
+            llm_provider=payload["llm_provider"],
+            provider_used=payload["provider_used"],
+            fallback_triggered=payload["fallback_triggered"],
+            llm_latency_ms=payload["llm_latency_ms"],
+            model=payload["model"],
+            node_models=payload["node_models"],
+            is_live_llm=payload["is_live_llm"],
             execution_metadata=meta,
         )
 
+    except AllLLMProvidersFailedError as exc:
+        duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        raw_request.state.error_category = "provider_error"
+        logger.error(f"[{request_id}] All configured LLM providers failed after {duration_ms}ms.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+            headers={"Retry-After": "15"},
+        )
     except HTTPException:
         raise
     except Exception as exc:

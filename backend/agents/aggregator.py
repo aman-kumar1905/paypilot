@@ -11,8 +11,11 @@ from typing import Dict, List, Any
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from backend.graph.state import PayPilotState
-from backend.agents.llm_factory import get_llm
-from backend.config import LLM_MAX_RETRIES
+from backend.agents.llm_factory import (
+    AllLLMProvidersFailedError,
+    get_llm,
+    invoke_agent_llm,
+)
 from backend.observability.tracing import trace_span
 
 logger = logging.getLogger(__name__)
@@ -270,50 +273,50 @@ def evidence_aggregator_node(state: PayPilotState) -> PayPilotState:
 
     # 2. Generate LLM synthesis if available (with deterministic fallback)
     import time
-    from backend.observability.metrics import record_llm_call, record_error, record_retry
-    from backend.utils.resilience import execute_with_retry, nvidia_circuit_breaker
+    from backend.observability.metrics import record_llm_call, record_error
 
-    llm = get_llm(node_type="aggregator", temperature=0.2, max_tokens=2048)
     synthesis_done = False
 
-    if llm is not None and evidence:
-        if not nvidia_circuit_breaker.can_execute():
-            logger.warning("NVIDIA circuit breaker is OPEN; bypassing LLM synthesis directly to deterministic fallback.")
-        else:
-            t_llm = time.perf_counter()
-            try:
-                compact_evidence = _compact_evidence_for_prompt(evidence)
-                prompt_content = (
-                    f"Merchant Query: {query}\n\n"
-                    f"Factual Numerical Evidence Gathered:\n{json.dumps(compact_evidence, indent=2, default=str)}\n\n"
-                    f"Synthesize this evidence into an Executive Diagnosis and Action Plan for the merchant."
-                )
-
-                def _call_synthesis():
-                    return llm.invoke([
-                        SystemMessage(content=SYNTHESIS_SYSTEM_PROMPT),
-                        HumanMessage(content=prompt_content),
-                    ])
-
-                res = execute_with_retry(_call_synthesis, max_retries=LLM_MAX_RETRIES, on_retry=lambda att, exc, d: record_retry())
+    if evidence:
+        t_llm = time.perf_counter()
+        try:
+            compact_evidence = _compact_evidence_for_prompt(evidence)
+            prompt_content = (
+                f"Merchant Query: {query}\n\n"
+                f"Factual Numerical Evidence Gathered:\n{json.dumps(compact_evidence, indent=2, default=str)}\n\n"
+                f"Synthesize this evidence into an Executive Diagnosis and Action Plan for the merchant."
+            )
+            messages = [
+                SystemMessage(content=SYNTHESIS_SYSTEM_PROMPT),
+                HumanMessage(content=prompt_content),
+            ]
+            llm_res = invoke_agent_llm(
+                module_get_llm=get_llm,
+                messages=messages,
+                node_type="aggregator",
+                temperature=0.2,
+                max_tokens=2048,
+            )
+            if llm_res is not None:
+                res, used_provider, _used_model = llm_res
                 lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
                 raw_text = getattr(res, "content", str(res)).strip()
                 text_answer = _clean_llm_synthesis(raw_text)
                 if text_answer:
-                    nvidia_circuit_breaker.record_success()
                     state["final_answer"] = text_answer
                     synthesis_done = True
-                    record_llm_call(duration_ms=lat_ms, success=True, is_timeout=False, is_fallback=False)
-                    logger.info("Generated executive synthesis using NVIDIA LLM.")
+                    logger.info(f"Generated executive synthesis using '{used_provider}'.")
                 else:
                     record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
-            except Exception as e:
-                lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-                nvidia_circuit_breaker.record_failure()
-                is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-                record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
-                record_error("timeout" if is_timeout else "provider_error")
-                logger.warning(f"NVIDIA synthesis notice ({e}), falling back to deterministic synthesis.")
+        except AllLLMProvidersFailedError as e:
+            lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+            logger.warning(f"Aggregator all-provider notice ({type(e).__name__}), falling back to deterministic synthesis for intermediate summary.")
+        except Exception as e:
+            lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+            is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
+            record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
+            record_error("timeout" if is_timeout else "provider_error")
+            logger.warning(f"Aggregator synthesis notice ({type(e).__name__}), falling back to deterministic synthesis.")
 
     if not synthesis_done:
         det = _generate_deterministic_synthesis(query, evidence, executed)

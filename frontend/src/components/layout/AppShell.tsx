@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Sidebar, NavItemKey } from './Sidebar';
 import { Header } from './Header';
+import { BackendWarmupBanner } from './BackendWarmupBanner';
 
 interface AppShellProps {
   activeTab: NavItemKey;
@@ -16,6 +17,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenQuickAnalysis,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isBackendHealthy, setIsBackendHealthy] = useState(true);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex">
@@ -54,8 +56,10 @@ export const AppShell: React.FC<AppShellProps> = ({
         <Header
           onMobileMenuToggle={() => setMobileMenuOpen(!mobileMenuOpen)}
           environmentName="Production"
-          isBackendHealthy={true}
+          isBackendHealthy={isBackendHealthy}
         />
+
+        <BackendWarmupBanner onHealthChange={setIsBackendHealthy} />
 
         <main className="flex-1 p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
           {children}

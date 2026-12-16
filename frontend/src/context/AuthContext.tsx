@@ -21,7 +21,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [clientId, setClientId] = useState<string>(() => {
     return localStorage.getItem('paypilot_client_id') || 'merchant_enterprise_01';
   });
-  const [role, setRole] = useState<'admin' | 'analyst'>('admin');
+  const [role, setRole] = useState<'admin' | 'analyst'>('analyst');
 
   // Automatically acquire a session token from the backend when no manual key is set.
   // The session token is stored in-memory in the API client module (never in localStorage

@@ -65,7 +65,10 @@ class ExecutionMetadata(BaseModel):
     detected_intent: str = Field(description="Intent classified by Supervisor router")
     executed_agents: List[str] = Field(description="Specialist agents dispatched during execution")
     execution_duration_ms: float = Field(description="Total pipeline execution duration in milliseconds")
-    llm_provider: str = Field(description="LLM provider utilized (NVIDIA or deterministic fallback)")
+    llm_provider: str = Field(description="LLM provider utilized (e.g., nvidia-nemotron, groq, gemini-flash, or deterministic_fallback)")
+    provider_used: str = Field(default="deterministic_fallback", description="Runtime LLM provider that served this request")
+    fallback_triggered: bool = Field(default=False, description="True if Tier 1 failed and Tier 2/3 served the response")
+    llm_latency_ms: int = Field(default=0, description="Total wall-clock milliseconds spent in LLM calls for this request")
     model: str = Field(description="Model identifier utilized")
     node_models: Optional[Dict[str, str]] = Field(default=None, description="Granular model identifiers utilized per agent node")
     is_live_llm: bool = Field(description="Whether live LLM inference was used")
@@ -96,6 +99,9 @@ class AnalyzeResponse(BaseModel):
         )
     )
     llm_provider: str = Field(description="Active LLM provider name")
+    provider_used: str = Field(default="deterministic_fallback", description="Runtime LLM provider that served this request")
+    fallback_triggered: bool = Field(default=False, description="True if Tier 1 failed and Tier 2/3 served the response")
+    llm_latency_ms: int = Field(default=0, description="Total wall-clock milliseconds spent in LLM calls for this request")
     model: str = Field(description="Active LLM model name")
     node_models: Optional[Dict[str, str]] = Field(default=None, description="Granular model identifiers utilized per agent node")
     is_live_llm: bool = Field(description="Whether live LLM inference was used")
@@ -149,6 +155,69 @@ class AuditTrailResponse(BaseModel):
         default_factory=lambda: datetime.now(timezone.utc).isoformat(),
         description="UTC response generation timestamp",
     )
+
+
+class OverviewSummarySchema(BaseModel):
+    """High-level KPI summary computed from merchant_transactions.csv."""
+    total_gross_volume_inr: float
+    realized_revenue_inr: float
+    gross_failed_value_inr: float
+    overall_success_rate_pct: float
+    recoverable_opportunity_inr: float
+    total_transactions: int
+    successful_transactions: int
+    failed_transactions: int
+    mobile_conversion_rate_pct: float
+    desktop_conversion_rate_pct: float
+    mobile_desktop_gap_pct: float
+
+
+class OverviewMonthlyPoint(BaseModel):
+    """Monthly revenue & recovery trajectory point."""
+    period: str
+    gross_volume_inr: float
+    realized_revenue_inr: float
+    recoverable_inr: float
+    success_rate_pct: float
+
+
+class OverviewPaymentMethodHealth(BaseModel):
+    """Payment method share and success health."""
+    method: str
+    share_pct: float
+    success_rate_pct: float
+    lost_inr: float
+    total_attempts: int
+
+
+class OverviewTransactionItem(BaseModel):
+    """Lightweight recent transaction row for overview ledger."""
+    transaction_id: str
+    timestamp: str
+    merchant_id: str
+    customer_id: str
+    amount: float
+    payment_method: str
+    payment_status: str
+    failure_reason: str
+    device_type: str
+    customer_type: str
+    product_category: str
+    refund_status: str
+    checkout_step_reached: str
+
+
+class OverviewAnalyticsResponse(BaseModel):
+    """Live overview analytics computed deterministically from merchant_transactions.csv."""
+    summary: OverviewSummarySchema
+    monthly_trend: List[OverviewMonthlyPoint]
+    payment_methods: List[OverviewPaymentMethodHealth]
+    recent_transactions: List[OverviewTransactionItem]
+    timestamp: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat(),
+        description="UTC response generation timestamp",
+    )
+
 
 
 
@@ -321,4 +390,67 @@ class DeployRecommendationResponse(BaseModel):
         default_factory=lambda: datetime.now(timezone.utc).isoformat(),
         description="UTC response generation timestamp",
     )
+
+
+class OverviewSummarySchema(BaseModel):
+    """High-level KPI summary computed from merchant_transactions.csv."""
+    total_gross_volume_inr: float
+    realized_revenue_inr: float
+    gross_failed_value_inr: float
+    overall_success_rate_pct: float
+    recoverable_opportunity_inr: float
+    total_transactions: int
+    successful_transactions: int
+    failed_transactions: int
+    mobile_conversion_rate_pct: float
+    desktop_conversion_rate_pct: float
+    mobile_desktop_gap_pct: float
+
+
+class OverviewMonthlyPoint(BaseModel):
+    """Monthly revenue & recovery trajectory point."""
+    period: str
+    gross_volume_inr: float
+    realized_revenue_inr: float
+    recoverable_inr: float
+    success_rate_pct: float
+
+
+class OverviewPaymentMethodHealth(BaseModel):
+    """Payment method share and success health."""
+    method: str
+    share_pct: float
+    success_rate_pct: float
+    lost_inr: float
+    total_attempts: int
+
+
+class OverviewTransactionItem(BaseModel):
+    """Lightweight recent transaction row for overview ledger."""
+    transaction_id: str
+    timestamp: str
+    merchant_id: str
+    customer_id: str
+    amount: float
+    payment_method: str
+    payment_status: str
+    failure_reason: str
+    device_type: str
+    customer_type: str
+    product_category: str
+    refund_status: str
+    checkout_step_reached: str
+
+
+class OverviewAnalyticsResponse(BaseModel):
+    """Live overview analytics computed deterministically from merchant_transactions.csv."""
+    summary: OverviewSummarySchema
+    monthly_trend: List[OverviewMonthlyPoint]
+    payment_methods: List[OverviewPaymentMethodHealth]
+    recent_transactions: List[OverviewTransactionItem]
+    timestamp: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat(),
+        description="UTC response generation timestamp",
+    )
+
 

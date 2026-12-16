@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   ArrowRight,
@@ -6,6 +6,11 @@ import {
   Zap,
   CheckCircle2,
   AlertCircle,
+  ShieldCheck,
+  AlertTriangle,
+  FileText,
+  Loader2,
+  RotateCcw,
 } from 'lucide-react';
 import { Card } from '../components/common/Card';
 import { Button } from '../components/common/Button';
@@ -13,55 +18,227 @@ import { Badge } from '../components/common/Badge';
 import { FormattedCurrency } from '../components/common/FormattedCurrency';
 import { apiClient } from '../api/client';
 import { AnalyzeResponse, JobResponse, PrioritizedActionItem } from '../types/api';
-import { MOCK_JOBS } from '../api/mockData';
+
+const formatLlmLatency = (ms?: number | null): string => {
+  if (ms == null || Number.isNaN(ms)) return '—';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.round(ms)} ms`;
+};
+
+const renderFormattedBrief = (rawText: string) => {
+  const lines = rawText
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => !/^[-=]{3,}$/.test(line.trim()));
+
+  const sectionHeaders = new Set([
+    'BUSINESS DIAGNOSIS',
+    'TOP REVENUE LEAKS',
+    'PRIORITIZED ACTIONS',
+    'EXPECTED UPSIDE',
+    'EXECUTIVE RECOMMENDATION',
+    'EXECUTIVE SUMMARY',
+    'ROOT-CAUSE BREAKDOWN',
+    'PRIORITIZED ACTION PLAN',
+  ]);
+
+  return (
+    <div className="space-y-2 text-xs text-slate-200 leading-relaxed">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} className="h-1" />;
+
+        const normalizedHeader = trimmed.replace(/^#{1,4}\s*/, '').replace(/:$/, '').toUpperCase();
+        if (sectionHeaders.has(normalizedHeader)) {
+          return (
+            <h4
+              key={idx}
+              className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-400 pt-2 first:pt-0"
+            >
+              {normalizedHeader}
+            </h4>
+          );
+        }
+
+        if (trimmed.startsWith('•') || trimmed.startsWith('- ') || /^\d+\.\s/.test(trimmed)) {
+          return (
+            <p key={idx} className="pl-3 text-slate-300">
+              {trimmed}
+            </p>
+          );
+        }
+
+        if (/^P[1-4]\s*[—:-]/.test(trimmed)) {
+          return (
+            <p key={idx} className="font-bold text-white pt-1">
+              {trimmed}
+            </p>
+          );
+        }
+
+        return (
+          <p key={idx} className="text-slate-200">
+            {trimmed}
+          </p>
+        );
+      })}
+    </div>
+  );
+};
 
 export const IntelligencePage: React.FC = () => {
-  const [query, setQuery] = useState('Why did my revenue decrease and where is my biggest drop-off?');
-  const [executionMode, setExecutionMode] = useState<'sync' | 'async'>('sync');
+  const [query, setQuery] = useState('Analyze top payment failure root causes and quantify revenue at risk.');
+  const [executionMode, setExecutionMode] = useState<'sync' | 'async'>('async');
   const [isLoading, setIsLoading] = useState(false);
+  const [pollingStage, setPollingStage] = useState<'Queued' | 'Analyzing' | 'Synthesizing' | null>(null);
   // Intentionally starts empty — no fake analysis is ever pre-seeded. A real result only
   // appears here after a successful backend response (see handleRunAnalysis).
   const [analysisResult, setAnalysisResult] = useState<AnalyzeResponse | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [jobs, setJobs] = useState<JobResponse[]>(MOCK_JOBS);
+  const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [activeEvidenceTab, setActiveEvidenceTab] = useState<'revenue' | 'payment' | 'checkout' | 'customer'>('revenue');
   const [deployingRank, setDeployingRank] = useState<number | null>(null);
   const [deployedRanks, setDeployedRanks] = useState<Record<number, { status: 'success' | 'error'; jobId?: string; message?: string }>>({});
   const [deployMessage, setDeployMessage] = useState<{ type: 'success' | 'error'; text: string; rank: number } | null>(null);
 
-  const sampleQueries = [
-    'Why did my revenue decrease and where is my biggest drop-off?',
-    'Analyze UPI payment timeouts and suggest recovery actions.',
-    'Why is mobile checkout conversion lagging desktop?',
-    'What product categories have the highest refund rates?',
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortControllerRef.current?.abort();
+      if (pollTimerRef.current) {
+        clearTimeout(pollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const demoPresets = [
+    'Analyze top payment failure root causes and quantify revenue at risk.',
+    'Compare gateway decline rates and recommend routing adjustments.',
+    'Identify high-value retry recovery opportunities from failed transactions.',
+    'Break down UPI vs card failure patterns and immediate recovery actions.',
   ];
 
-  const handleRunAnalysis = async () => {
-    if (!query.trim()) return;
+  const pollJobUntilTerminal = (
+    jobId: string,
+    signal: AbortSignal,
+    startedAt: number
+  ): Promise<JobResponse> => {
+    const POLL_INTERVAL_MS = 2000;
+    const MAX_POLL_TIMEOUT_MS = 120000;
+
+    return new Promise((resolve, reject) => {
+      const checkOnce = async () => {
+        if (signal.aborted || !isMountedRef.current) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= MAX_POLL_TIMEOUT_MS) {
+          reject(new Error('Investigation timed out after 120s while waiting for background job completion. Please retry.'));
+          return;
+        }
+
+        try {
+          const updated = await apiClient.getJobStrict(jobId, signal);
+          if (!isMountedRef.current || signal.aborted) return;
+
+          setJobs((prev) => prev.map((j) => (j.job_id === updated.job_id ? updated : j)));
+
+          if (updated.status === 'completed') {
+            resolve(updated);
+            return;
+          }
+          if (updated.status === 'failed' || updated.status === 'cancelled') {
+            reject(new Error(updated.error?.message || `Background job ${updated.status}.`));
+            return;
+          }
+
+          if (updated.status === 'running') {
+            setPollingStage(elapsed > 3500 ? 'Synthesizing' : 'Analyzing');
+          } else {
+            setPollingStage('Queued');
+          }
+
+          pollTimerRef.current = setTimeout(checkOnce, POLL_INTERVAL_MS);
+        } catch (err: any) {
+          if (signal.aborted || err?.name === 'AbortError') {
+            reject(err);
+            return;
+          }
+          reject(err);
+        }
+      };
+
+      pollTimerRef.current = setTimeout(checkOnce, POLL_INTERVAL_MS);
+    });
+  };
+
+  const handleRunAnalysis = async (overrideQuery?: string) => {
+    const targetQuery = (overrideQuery ?? query).trim();
+    if (!targetQuery) return;
+
+    // Cancel any in-flight request or polling timer before starting a new run
+    abortControllerRef.current?.abort();
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setIsLoading(true);
     setAnalysisError(null);
+    setPollingStage(executionMode === 'async' ? 'Queued' : null);
 
     try {
       if (executionMode === 'sync') {
-        const result = await apiClient.analyze(query);
+        const result = await apiClient.analyze(targetQuery, controller.signal);
+        if (!isMountedRef.current || controller.signal.aborted) return;
         setAnalysisResult(result);
       } else {
         const idempotencyKey = `idemp_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-        const job = await apiClient.submitJob(query, idempotencyKey);
+        const startedAt = Date.now();
+        const job = await apiClient.submitJob(targetQuery, idempotencyKey, 'async_analysis', undefined, controller.signal);
+        if (!isMountedRef.current || controller.signal.aborted) return;
+
         setJobs((prev) => [job, ...prev]);
-        if (job.result) {
-          setAnalysisResult(job.result as AnalyzeResponse);
+
+        let finalJob = job;
+        if (job.status !== 'completed' && job.status !== 'failed' && job.status !== 'cancelled') {
+          setPollingStage(job.status === 'running' ? 'Analyzing' : 'Queued');
+          finalJob = await pollJobUntilTerminal(job.job_id, controller.signal, startedAt);
+        }
+
+        if (!isMountedRef.current || controller.signal.aborted) return;
+
+        if (finalJob.result) {
+          setAnalysisResult(finalJob.result as AnalyzeResponse);
+        } else {
+          throw new Error('Background investigation completed without a diagnostic payload.');
         }
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('Error running analysis:', err);
       // Surface the failure visibly — never silently keep showing stale or fake data as if
       // this request succeeded.
-      setAnalysisError(
-        err?.message || 'Unable to reach the PayPilot backend. The analysis could not be completed.'
-      );
+      if (isMountedRef.current) {
+        setAnalysisError(
+          err?.message || 'Unable to reach the PayPilot backend. The analysis could not be completed.'
+        );
+      }
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && abortControllerRef.current === controller) {
+        setIsLoading(false);
+        setPollingStage(null);
+      }
     }
   };
 
@@ -183,39 +360,82 @@ export const IntelligencePage: React.FC = () => {
               <Button
                 variant="primary"
                 size="md"
-                onClick={handleRunAnalysis}
+                onClick={() => handleRunAnalysis()}
                 isLoading={isLoading}
                 leftIcon={<Zap className="w-4 h-4" />}
               >
-                {executionMode === 'sync' ? 'Execute Multi-Agent Pipeline' : 'Enqueue Background Task'}
+                Execute Multi-Agent Pipeline
               </Button>
             </div>
           </div>
 
-          {/* Quick Query Presets */}
+          {/* One-Click Demo Investigation Presets */}
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Presets:</span>
-            {sampleQueries.map((q, idx) => (
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Demo Presets:</span>
+            {demoPresets.map((q, idx) => (
               <button
                 key={idx}
-                onClick={() => setQuery(q)}
-                className="text-xs bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 px-2.5 py-1 rounded-lg transition-colors truncate max-w-xs text-left"
+                type="button"
+                disabled={isLoading}
+                onClick={() => {
+                  setQuery(q);
+                  handleRunAnalysis(q);
+                }}
+                className="text-xs bg-white hover:bg-emerald-50 hover:border-emerald-300 text-slate-700 hover:text-emerald-900 border border-slate-200 px-2.5 py-1 rounded-lg transition-colors truncate max-w-sm text-left disabled:opacity-50"
               >
                 {q}
               </button>
             ))}
           </div>
+
+          {/* Async Polling Progress Indicator */}
+          {isLoading && pollingStage && (
+            <div
+              role="status"
+              data-testid="async-progress-banner"
+              className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900"
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                <span>Running multi-agent investigation: {pollingStage}...</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                {(['Queued', 'Analyzing', 'Synthesizing'] as const).map((step) => (
+                  <span
+                    key={step}
+                    className={`px-2 py-0.5 rounded-md border ${
+                      pollingStage === step
+                        ? 'bg-emerald-600 text-white border-emerald-600 font-bold'
+                        : 'bg-white text-slate-500 border-slate-200'
+                    }`}
+                  >
+                    {step}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </Card>
 
       {/* Analysis Error State — visible, not silently masked with fake data */}
       {analysisError && (
-        <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-red-900 flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-          <div>
-            <p className="text-sm font-bold">Analysis failed</p>
-            <p className="text-xs mt-0.5">{analysisError}</p>
+        <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-red-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold">Analysis failed</p>
+              <p className="text-xs mt-0.5">{analysisError}</p>
+            </div>
           </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => handleRunAnalysis()}
+            leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+          >
+            Retry Investigation
+          </Button>
         </div>
       )}
 
@@ -249,6 +469,34 @@ export const IntelligencePage: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                {/* Reliability & Failover Badge */}
+                {(() => {
+                  const provider = analysisResult.provider_used || analysisResult.llm_provider || 'deterministic_fallback';
+                  const latency = analysisResult.llm_latency_ms ?? analysisResult.execution_metadata?.llm_latency_ms;
+                  const isFailover = Boolean(analysisResult.fallback_triggered);
+                  return (
+                    <div
+                      data-testid="reliability-badge"
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-semibold ${
+                        isFailover
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-400/40'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                      }`}
+                    >
+                      {isFailover ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                      <span className="font-bold">{isFailover ? 'Failover Active' : 'Primary'}</span>
+                      <span className="opacity-50">|</span>
+                      <span className="font-mono">{provider}</span>
+                      <span className="opacity-50">|</span>
+                      <span className="font-mono">{formatLlmLatency(latency)}</span>
+                    </div>
+                  );
+                })()}
+
                 <span className="text-slate-400 font-semibold">Participating Agents:</span>
                 {analysisResult.agents_participated.map((agent) => (
                   <span
@@ -270,6 +518,19 @@ export const IntelligencePage: React.FC = () => {
                 {analysisResult.executive_recommendation}
               </p>
             </div>
+
+            {/* Synthesized Narrative Executive Brief (final_answer) */}
+            {analysisResult.final_answer && (
+              <div className="bg-slate-950/60 rounded-xl p-4 border border-slate-800 mb-4">
+                <div className="flex items-center gap-2 mb-2 pb-2 border-b border-slate-800/80">
+                  <FileText className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-300">
+                    Synthesized Executive Brief
+                  </span>
+                </div>
+                {renderFormattedBrief(analysisResult.final_answer)}
+              </div>
+            )}
 
             {/* Metric Facts Summary Strip — real values only, honest "Unavailable" when absent */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">

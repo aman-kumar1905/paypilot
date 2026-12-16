@@ -14,8 +14,11 @@ from typing import Any, Dict, List, Optional
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from backend.graph.state import PayPilotState
-from backend.agents.llm_factory import get_llm
-from backend.config import LLM_MAX_RETRIES
+from backend.agents.llm_factory import (
+    AllLLMProvidersFailedError,
+    get_llm,
+    invoke_agent_llm,
+)
 from backend.observability.tracing import trace_span
 from backend.tools.analytics import (
     get_what_if_success_rate,
@@ -48,24 +51,26 @@ EXECUTIVE_SYNTHESIS_PROMPT = """You are the Chief Financial Intelligence Officer
 Your role is to translate structured, deterministic revenue recovery evidence and prioritized actions into an authoritative executive decision briefing.
 
 Rules:
-1. Ground all conclusions STRICTLY in the provided numbers. Never invent, guess, or modify any financial figures.
-2. Structure your briefing EXACTLY with these 5 section headers:
+1. Ground all conclusions STRICTLY in the provided structured JSON payload from upstream specialist outputs and deterministic analytics tools. Cite ONLY numbers present in the payload — never invent, extrapolate, guess, or modify any financial figures or counts.
+2. If any requested or section-relevant metric is absent from the provided payload, explicitly state that it is unavailable rather than estimating it.
+3. Structure your briefing EXACTLY with these 5 section headers:
    BUSINESS DIAGNOSIS
    TOP REVENUE LEAKS
    PRIORITIZED ACTIONS
    EXPECTED UPSIDE
    EXECUTIVE RECOMMENDATION
 
-3. Under PRIORITIZED ACTIONS, list all 4 ranked actions: P1, P2, P3, and P4.
-   For each action, include: Estimated Recoverable Impact, Observed Gross Loss, Confidence, Effort / Urgency, and Rationale.
+4. Under PRIORITIZED ACTIONS, list the ranked actions provided in the payload (P1, P2, P3, P4).
+   For each action, include ONLY the exact values from the payload: Estimated Recoverable Impact, Observed Gross Loss, Confidence, Effort / Urgency, and Rationale.
 
-4. Under EXPECTED UPSIDE, state:
-   Estimated Recoverable Opportunity : INR 3,488,251.64
-   What-If +3.0% Success Uplift     : +INR 1,839,235.50
+5. Under EXPECTED UPSIDE, report the exact values from `estimated_recovery` in the payload:
+   - Estimated Recoverable Opportunity (from `identified_recoverable_opportunity_inr`, or state Unavailable if absent)
+   - Prioritized Actions Recovery Pool (from `estimated_recovery_from_prioritized_actions_inr`, or state Unavailable if absent)
+   - Simulated Uplift (from `simulated_uplift_inr`, or state Unavailable if absent)
 
-5. Under EXECUTIVE RECOMMENDATION, provide 1-2 decisive sentences prioritizing P1 and P2.
+6. Under EXECUTIVE RECOMMENDATION, provide 1-2 decisive sentences prioritizing P1 and P2 using their exact names and figures from the payload.
 
-6. Output ONLY the executive decision briefing. Do NOT output any thinking process, reasoning steps, calculations, preamble, conversational filler, or meta-commentary. Begin your response immediately with "BUSINESS DIAGNOSIS" and terminate immediately after the Executive Recommendation.
+7. Output ONLY the executive decision briefing. Do NOT output any thinking process, reasoning steps, calculations, preamble, conversational filler, or meta-commentary. Begin your response immediately with "BUSINESS DIAGNOSIS" and terminate immediately after the Executive Recommendation.
 """
 
 FORBIDDEN_META_PHRASES = [
@@ -715,62 +720,60 @@ def recovery_agent_node(state: PayPilotState) -> PayPilotState:
             ),
         }
 
-        # 3. Generate Executive Synthesis using NVIDIA LLM or Deterministic Fallback
+        # 3. Generate Executive Synthesis using 3-tier LLM failover or Deterministic Fallback
         import time
         from backend.observability.metrics import (
             record_agent_execution,
             record_llm_call,
             record_error,
-            record_retry,
         )
-        from backend.utils.resilience import execute_with_retry, nvidia_circuit_breaker
 
-        llm = get_llm(node_type="recovery", temperature=0.2, max_tokens=2048)
         synthesis_done = False
 
-        if llm is not None and prioritized:
-            if not nvidia_circuit_breaker.can_execute():
-                logger.warning("NVIDIA circuit breaker is OPEN; bypassing recovery briefing LLM call directly to deterministic synthesis.")
-            else:
-                t_llm = time.perf_counter()
-                try:
-                    payload = {
-                        "user_query": query,
-                        "diagnosis_key_facts": analysis.get("key_facts", {}),
-                        "prioritized_actions": prioritized,
-                        "estimated_recovery": state["estimated_recovery"],
-                    }
-                    prompt_content = (
-                        f"Merchant Question: {query}\n\n"
-                        f"Structured Recovery Evidence & Ranked Actions:\n{json.dumps(payload, indent=2, default=str)}\n\n"
-                        f"Generate the final Executive Decision Briefing following the required format."
-                    )
-
-                    def _call_recovery():
-                        return llm.invoke([
-                            SystemMessage(content=EXECUTIVE_SYNTHESIS_PROMPT),
-                            HumanMessage(content=prompt_content),
-                        ])
-
-                    res = execute_with_retry(_call_recovery, max_retries=LLM_MAX_RETRIES, on_retry=lambda att, exc, d: record_retry())
+        if prioritized:
+            t_llm = time.perf_counter()
+            try:
+                payload = {
+                    "user_query": query,
+                    "diagnosis_key_facts": analysis.get("key_facts", {}),
+                    "prioritized_actions": prioritized,
+                    "estimated_recovery": state["estimated_recovery"],
+                }
+                prompt_content = (
+                    f"Merchant Question: {query}\n\n"
+                    f"Structured Recovery Evidence & Ranked Actions:\n{json.dumps(payload, indent=2, default=str)}\n\n"
+                    f"Generate the final Executive Decision Briefing following the required format."
+                )
+                messages = [
+                    SystemMessage(content=EXECUTIVE_SYNTHESIS_PROMPT),
+                    HumanMessage(content=prompt_content),
+                ]
+                llm_res = invoke_agent_llm(
+                    module_get_llm=get_llm,
+                    messages=messages,
+                    node_type="recovery",
+                    temperature=0.2,
+                    max_tokens=2048,
+                )
+                if llm_res is not None:
+                    res, used_provider, _used_model = llm_res
                     lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
                     raw_content = getattr(res, "content", str(res)).strip()
                     content = _clean_llm_synthesis(raw_content)
                     if content:
-                        nvidia_circuit_breaker.record_success()
                         state["final_answer"] = content
                         synthesis_done = True
-                        record_llm_call(duration_ms=lat_ms, success=True, is_timeout=False, is_fallback=False)
-                        logger.info("Generated executive recovery synthesis using NVIDIA LLM.")
+                        logger.info(f"Generated executive recovery synthesis using '{used_provider}'.")
                     else:
                         record_llm_call(duration_ms=lat_ms, success=False, is_timeout=False, is_fallback=True)
-                except Exception as e:
-                    lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
-                    nvidia_circuit_breaker.record_failure()
-                    is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-                    record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
-                    record_error("timeout" if is_timeout else "provider_error")
-                    logger.warning(f"NVIDIA synthesis notice ({e}), falling back to deterministic synthesis.")
+            except AllLLMProvidersFailedError:
+                raise
+            except Exception as e:
+                lat_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+                is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
+                record_llm_call(duration_ms=lat_ms, success=False, is_timeout=is_timeout, is_fallback=True)
+                record_error("timeout" if is_timeout else "provider_error")
+                logger.warning(f"Recovery synthesis notice ({type(e).__name__}), falling back to deterministic synthesis.")
 
 
         det_report = generate_deterministic_executive_report(query, evidence, prioritized)
@@ -787,6 +790,10 @@ def recovery_agent_node(state: PayPilotState) -> PayPilotState:
         dur_ms = round((time.perf_counter() - t_start) * 1000, 2)
         record_agent_execution("recovery_agent", dur_ms, success=True)
         logger.info(f"Recovery agent generated {len(prioritized)} prioritized actions.")
+    except AllLLMProvidersFailedError:
+        dur_ms = round((time.perf_counter() - t_start) * 1000, 2)
+        record_agent_execution("recovery_agent", dur_ms, success=False)
+        raise
     except Exception as e:
         dur_ms = round((time.perf_counter() - t_start) * 1000, 2)
         record_agent_execution("recovery_agent", dur_ms, success=False)

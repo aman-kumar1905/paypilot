@@ -9,14 +9,17 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { SLOResponseSchema } from '../types/api';
 import { apiClient } from '../api/client';
+import { useAuth } from './AuthContext';
 
 interface SLOContextType {
-  /** null while loading */
+  /** null while loading or when restricted to admin */
   sloData: SLOResponseSchema | null;
   /** true only on initial load */
   sloLoading: boolean;
   /** non-null when the last fetch attempt failed */
   sloError: string | null;
+  /** true when active role is not 'admin' (prevents 403 calls to /admin/slo) */
+  isAdminRestricted: boolean;
   /** call to re-fetch from the backend */
   refetchSLO: () => void;
   /** convenience: true when sloData.overall_status === 'HEALTHY' */
@@ -28,11 +31,20 @@ interface SLOContextType {
 const SLOContext = createContext<SLOContextType | undefined>(undefined);
 
 export const SLOProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { role } = useAuth();
+  const isAdmin = role === 'admin';
   const [sloData, setSloData] = useState<SLOResponseSchema | null>(null);
-  const [sloLoading, setSloLoading] = useState(true);
+  const [sloLoading, setSloLoading] = useState(isAdmin);
   const [sloError, setSloError] = useState<string | null>(null);
 
   const fetchSLO = useCallback(async () => {
+    if (!isAdmin) {
+      setSloData(null);
+      setSloError(null);
+      setSloLoading(false);
+      return;
+    }
+
     setSloLoading(true);
     setSloError(null);
     try {
@@ -46,13 +58,14 @@ export const SLOProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setSloLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     fetchSLO();
   }, [fetchSLO]);
 
   const isHealthy =
+    isAdmin &&
     !sloLoading &&
     !sloError &&
     sloData !== null &&
@@ -66,6 +79,7 @@ export const SLOProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sloData,
         sloLoading,
         sloError,
+        isAdminRestricted: !isAdmin,
         refetchSLO: fetchSLO,
         isHealthy,
         breachCount,

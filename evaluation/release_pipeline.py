@@ -60,7 +60,7 @@ def stage_1_secret_audit() -> Dict[str, Any]:
         if path.is_file() and path.suffix in target_extensions:
             # Skip git/venv/cache/scratch directories
             rel = str(path.relative_to(ROOT_DIR)).replace("\\", "/")
-            if any(part in rel for part in [".git/", ".pytest_cache/", "__pycache__/", "venv/", ".venv/", "scratch/", "tests/"]):
+            if any(part in rel for part in [".git/", ".pytest_cache/", "__pycache__/", "venv/", ".venv/", "node_modules/", "scratch/", "tests/"]):
                 continue
 
             # Skip .env files (which are excluded from Docker anyway)

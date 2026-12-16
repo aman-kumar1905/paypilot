@@ -62,9 +62,13 @@ class SecretClassification(str, Enum):
 SECRET_CLASSIFICATIONS: Dict[str, SecretClassification] = {
     # High-Risk Secrets
     "nvidia_api_key": SecretClassification.SECRET,
+    "groq_api_key": SecretClassification.SECRET,
+    "gemini_api_key": SecretClassification.SECRET,
     "paypilot_api_key": SecretClassification.SECRET,
     "paypilot_admin_key": SecretClassification.SECRET,
     "NVIDIA_API_KEY": SecretClassification.SECRET,
+    "GROQ_API_KEY": SecretClassification.SECRET,
+    "GEMINI_API_KEY": SecretClassification.SECRET,
     "PAYPILOT_API_KEY": SecretClassification.SECRET,
     "PAYPILOT_ADMIN_KEY": SecretClassification.SECRET,
 
@@ -133,6 +137,8 @@ class EnvironmentSecretProvider(SecretProvider):
     def list_configured_secret_keys(self) -> List[str]:
         known_secret_keys = [
             "NVIDIA_API_KEY",
+            "GROQ_API_KEY",
+            "GEMINI_API_KEY",
             "PAYPILOT_API_KEY",
             "PAYPILOT_ADMIN_KEY",
             "DATABASE_URL",
@@ -210,14 +216,20 @@ class PayPilotSettings:
     data_path: Path = field(default_factory=lambda: ROOT_DIR / "data" / "processed" / "merchant_transactions.csv")
     data_seed: int = 42
 
-    # LLM & Inference Engine
+    # LLM & Inference Engine (3-Tier Failover: NVIDIA Nemotron -> Groq -> Gemini Flash)
     llm_provider: str = "nvidia"
     nvidia_api_key: str = ""
-    nvidia_model: str = "nvidia/nemotron-3-super-120b-a12b"
-    supervisor_model: str = "nvidia/nemotron-3-super-120b-a12b"
-    aggregator_model: str = "nvidia/nemotron-3-super-120b-a12b"
-    recovery_model: str = "nvidia/nemotron-3-super-120b-a12b"
+    nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    supervisor_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    aggregator_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    recovery_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_request_timeout: float = 60.0
 
     # Resilience & Circuit Breaker
@@ -307,6 +319,8 @@ class PayPilotSettings:
 
         # Retrieve secrets through SecretProvider
         nv_key = sec.get_secret("NVIDIA_API_KEY", "") or ""
+        gq_key = sec.get_secret("GROQ_API_KEY", "") or ""
+        gm_key = sec.get_secret("GEMINI_API_KEY", "") or ""
         app_key = sec.get_secret("PAYPILOT_API_KEY", "") or ""
         adm_key = sec.get_secret("PAYPILOT_ADMIN_KEY", "") or ""
         db_url = sec.get_secret("DATABASE_URL", "sqlite:///data/processed/paypilot_transactions.db") or ""
@@ -335,11 +349,17 @@ class PayPilotSettings:
             data_seed=int(os.getenv("DATA_SEED", "42")),
             llm_provider=os.getenv("LLM_PROVIDER", "nvidia").strip().lower(),
             nvidia_api_key=nv_key,
-            nvidia_model=os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip(),
-            supervisor_model=os.getenv("SUPERVISOR_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip(),
-            aggregator_model=os.getenv("AGGREGATOR_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip(),
-            recovery_model=os.getenv("RECOVERY_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip(),
+            nvidia_model=os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
+            supervisor_model=os.getenv("SUPERVISOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
+            aggregator_model=os.getenv("AGGREGATOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
+            recovery_model=os.getenv("RECOVERY_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
             nvidia_base_url=os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").strip(),
+            groq_api_key=gq_key,
+            groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
+            groq_base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip(),
+            gemini_api_key=gm_key,
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+            gemini_base_url=os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/").strip(),
             llm_request_timeout=float(os.getenv("LLM_REQUEST_TIMEOUT", "60.0")),
             llm_max_retries=int(os.getenv("LLM_MAX_RETRIES", "1")),
             llm_retry_base_delay=float(os.getenv("LLM_RETRY_BASE_DELAY", "0.5")),
@@ -500,6 +520,8 @@ class PayPilotSettings:
             f"job_store_backend='{self.job_store_backend}', "
             f"rate_limit_backend='{self.rate_limit_backend}', "
             f"nvidia_api_key='{mask_secret(self.nvidia_api_key)}', "
+            f"groq_api_key='{mask_secret(self.groq_api_key)}', "
+            f"gemini_api_key='{mask_secret(self.gemini_api_key)}', "
             f"paypilot_api_key='{mask_secret(self.paypilot_api_key)}', "
             f"paypilot_admin_key='{mask_secret(self.paypilot_admin_key)}')"
         )
@@ -551,6 +573,12 @@ def override_settings(**kwargs) -> Generator[PayPilotSettings, None, None]:
         "nvidia_api_key": current.nvidia_api_key,
         "nvidia_model": current.nvidia_model,
         "nvidia_base_url": current.nvidia_base_url,
+        "groq_api_key": current.groq_api_key,
+        "groq_model": current.groq_model,
+        "groq_base_url": current.groq_base_url,
+        "gemini_api_key": current.gemini_api_key,
+        "gemini_model": current.gemini_model,
+        "gemini_base_url": current.gemini_base_url,
         "llm_request_timeout": current.llm_request_timeout,
         "llm_max_retries": current.llm_max_retries,
         "llm_retry_base_delay": current.llm_retry_base_delay,
@@ -640,6 +668,8 @@ def safe_config_snapshot(settings: Optional[PayPilotSettings] = None) -> Dict[st
             "max_retries": s.llm_max_retries,
             "circuit_breaker_threshold": s.circuit_breaker_failure_threshold,
             "api_key_configured": bool(s.nvidia_api_key),
+            "groq_api_key_configured": bool(s.groq_api_key),
+            "gemini_api_key_configured": bool(s.gemini_api_key),
         },
         "storage": {
             "data_backend": s.data_backend,
@@ -708,6 +738,8 @@ def get_config_diagnostics(settings: Optional[PayPilotSettings] = None) -> Dict[
         "tracing": "enabled" if s.tracing_enabled else "disabled",
         "secrets_status": {
             "NVIDIA_API_KEY": "configured" if sec.has_secret("NVIDIA_API_KEY") else "not_configured",
+            "GROQ_API_KEY": "configured" if sec.has_secret("GROQ_API_KEY") else "not_configured",
+            "GEMINI_API_KEY": "configured" if sec.has_secret("GEMINI_API_KEY") else "not_configured",
             "PAYPILOT_API_KEY": "configured" if sec.has_secret("PAYPILOT_API_KEY") else "not_configured",
             "PAYPILOT_ADMIN_KEY": "configured" if sec.has_secret("PAYPILOT_ADMIN_KEY") else "not_configured",
             "DATABASE_URL": "configured" if sec.has_secret("DATABASE_URL") else "not_configured",
@@ -744,11 +776,17 @@ def validate_startup_config(settings: Optional[PayPilotSettings] = None) -> None
 DATA_PATH = ROOT_DIR / os.getenv("DATA_PATH", "data/processed/merchant_transactions.csv")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "nvidia").strip().lower()
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "").strip()
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip()
-SUPERVISOR_MODEL = os.getenv("SUPERVISOR_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip()
-AGGREGATOR_MODEL = os.getenv("AGGREGATOR_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip()
-RECOVERY_MODEL = os.getenv("RECOVERY_MODEL", "nvidia/nemotron-3-super-120b-a12b").strip()
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
+SUPERVISOR_MODEL = os.getenv("SUPERVISOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
+AGGREGATOR_MODEL = os.getenv("AGGREGATOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a12b").strip()
+RECOVERY_MODEL = os.getenv("RECOVERY_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_BASE_URL = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/").strip()
 FASTAPI_HOST = os.getenv("FASTAPI_HOST", "0.0.0.0")
 FASTAPI_PORT = int(os.getenv("PORT", os.getenv("FASTAPI_PORT", 8000)))
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")

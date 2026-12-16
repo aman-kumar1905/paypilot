@@ -6,15 +6,174 @@ Allows testing and demonstrating the complete LangGraph agentic recovery workflo
 import argparse
 import io
 import sys
+from typing import Any, Dict, List, Optional
 from backend.graph.workflow import paypilot_graph
-from backend.agents.llm_factory import get_llm_info
+from backend.agents.llm_factory import (
+    begin_llm_telemetry,
+    end_llm_telemetry,
+    get_llm_info,
+    get_llm_telemetry,
+)
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 
+def extract_revenue_leaks(evidence: Dict[str, Any]) -> List[str]:
+    """Extracts human-readable summary of identified revenue leaks from evidence."""
+    leaks: List[str] = []
+    if "payment" in evidence:
+        pay = evidence["payment"]
+        worst_m = pay.get("highest_failure_method", {})
+        reasons = pay.get("top_overall_failure_reasons", [])
+        if worst_m and worst_m.get("method"):
+            leaks.append(
+                f"Payment Method Friction: {worst_m['method']} failure rate is {worst_m.get('failure_rate_pct', 0)}%."
+            )
+        if reasons:
+            r0 = reasons[0]
+            cnt = r0.get("count", r0.get("failure_count", 0))
+            loss = r0.get("lost_revenue_inr", r0.get("lost_amount_inr", 0.0))
+            leaks.append(
+                f"Technical Drop-off: '{r0.get('failure_reason', 'Unknown')}' ({cnt} txns, INR {loss:,.2f} lost)."
+            )
+
+    if "checkout" in evidence:
+        chk = evidence["checkout"]
+        gap = chk.get("mobile_desktop_conversion_gap_pct", 0.0)
+        if gap > 0:
+            leaks.append(f"Device Conversion Gap: Mobile checkout conversion lags Desktop by {gap}%.")
+
+    if "customer" in evidence:
+        high_ref = evidence["customer"].get("highest_refund_category", {})
+        if high_ref and high_ref.get("category"):
+            leaks.append(
+                f"Refund Anomaly: {high_ref['category']} product category shows an elevated refund rate of {high_ref.get('refund_rate_pct', 0)}%."
+            )
+
+    return leaks if leaks else ["No critical revenue leaks detected."]
+
+
+def extract_executive_recommendation(
+    actions: List[Dict[str, Any]],
+    final_answer: str,
+) -> str:
+    """Extracts or constructs a concise executive recommendation."""
+    if actions:
+        p1 = actions[0]
+        rec = (
+            f"Execute P1 ({p1.get('action', 'Immediate Action')}) as primary priority to recover an estimated "
+            f"INR {p1.get('estimated_revenue_impact_inr', 0.0):,.2f} ({p1.get('effort', 'Medium')} Effort, {p1.get('urgency', 'High')} Urgency)."
+        )
+        if len(actions) > 1:
+            p2 = actions[1]
+            rec += (
+                f" Follow with P2 ({p2.get('action', 'Secondary Action')}) to unlock an additional estimated "
+                f"INR {p2.get('estimated_revenue_impact_inr', 0.0):,.2f}."
+            )
+        return rec
+
+    if "EXECUTIVE RECOMMENDATION" in final_answer:
+        parts = final_answer.split("EXECUTIVE RECOMMENDATION")
+        if len(parts) > 1:
+            return parts[1].strip().lstrip("-").strip()
+
+    return "Maintain continuous monitoring across active payment gateways and checkout funnels."
+
+
+def build_analysis_payload(
+    query: str,
+    result: Dict[str, Any],
+    duration_ms: float,
+    request_id: str,
+    trace_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Builds a unified, truthful analysis payload from LangGraph output and runtime telemetry."""
+    from datetime import datetime, timezone
+
+    intent = result.get("intent", "general_business_analysis")
+    executed_agents = result.get("executed_agents", []) or []
+    evidence = result.get("evidence", {}) or {}
+    analysis = result.get("analysis", {}) or {}
+    key_facts = analysis.get("key_facts", {}) or {}
+    raw_actions = result.get("priority_actions", []) or result.get("recovery_actions", []) or []
+    final_answer = result.get("final_answer", "") or ""
+    estimated_recovery = result.get("estimated_recovery", {}) or {}
+
+    telemetry = result.get("llm_telemetry") or {}
+    provider_used = result.get("provider_used") or telemetry.get("provider_used") or "deterministic_fallback"
+    llm_provider_compat = "nvidia" if provider_used == "nvidia-nemotron" else provider_used
+    fallback_triggered = bool(result.get("fallback_triggered", telemetry.get("fallback_triggered", False)))
+    llm_latency_ms = int(result.get("llm_latency_ms", telemetry.get("llm_latency_ms", 0)))
+    is_live_llm = bool(telemetry.get("is_live_llm", provider_used != "deterministic_fallback"))
+    active_model = str(telemetry.get("model_used") or "none")
+    node_models = telemetry.get("node_models") or None
+
+    prioritized_items: List[Dict[str, Any]] = []
+    for a in raw_actions:
+        prioritized_items.append({
+            "rank": a.get("rank", len(prioritized_items) + 1),
+            "action": a.get("action", "Action Item"),
+            "problem": a.get("problem", "Identified friction point"),
+            "affected_area": a.get("affected_area", "Payment Operations"),
+            "estimated_revenue_impact_inr": float(a.get("estimated_revenue_impact_inr", 0.0)),
+            "observed_loss_inr": float(a.get("observed_loss_inr", 0.0)),
+            "confidence": float(a.get("confidence", 0.8)),
+            "effort": a.get("effort", "Medium"),
+            "urgency": a.get("urgency", "Medium"),
+            "priority_score": float(a.get("priority_score", 0.0)),
+            "reasoning": a.get("reasoning", ""),
+            "metrics": a.get("metrics"),
+        })
+
+    revenue_leaks = extract_revenue_leaks(evidence)
+    exec_recommendation = extract_executive_recommendation(raw_actions, final_answer)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    execution_metadata = {
+        "request_id": request_id,
+        "trace_id": trace_id,
+        "query": query,
+        "detected_intent": intent,
+        "executed_agents": executed_agents,
+        "execution_duration_ms": duration_ms,
+        "llm_provider": llm_provider_compat,
+        "provider_used": provider_used,
+        "fallback_triggered": fallback_triggered,
+        "llm_latency_ms": llm_latency_ms,
+        "model": active_model,
+        "node_models": node_models if is_live_llm else None,
+        "is_live_llm": is_live_llm,
+        "success": True,
+        "timestamp": now_iso,
+    }
+
+    return {
+        "query": query,
+        "intent": intent,
+        "agents_participated": executed_agents,
+        "executed_agents": executed_agents,
+        "key_facts": key_facts,
+        "revenue_leaks": revenue_leaks,
+        "prioritized_actions": prioritized_items,
+        "priority_actions": prioritized_items,
+        "executive_recommendation": exec_recommendation,
+        "final_answer": final_answer,
+        "estimated_recovery": estimated_recovery,
+        "llm_provider": llm_provider_compat,
+        "provider_used": provider_used,
+        "fallback_triggered": fallback_triggered,
+        "llm_latency_ms": llm_latency_ms,
+        "model": active_model,
+        "node_models": node_models if is_live_llm else None,
+        "is_live_llm": is_live_llm,
+        "duration_ms": duration_ms,
+        "execution_metadata": execution_metadata,
+    }
+
+
 def run_pipeline(user_query: str) -> dict:
-    """Executes the PayPilot LangGraph workflow on a user query."""
+    """Executes the PayPilot LangGraph workflow on a user query with isolated per-request LLM telemetry."""
     initial_state = {
         "user_query": user_query,
         "intent": "",
@@ -32,10 +191,23 @@ def run_pipeline(user_query: str) -> dict:
         "executive_summary": {},
         "final_answer": None,
         "errors": [],
+        "provider_used": "deterministic_fallback",
+        "fallback_triggered": False,
+        "llm_latency_ms": 0,
+        "llm_telemetry": {},
     }
 
-    result = paypilot_graph.invoke(initial_state)
-    return result
+    token = begin_llm_telemetry()
+    try:
+        result = paypilot_graph.invoke(initial_state)
+        telemetry = get_llm_telemetry()
+        result["provider_used"] = telemetry["provider_used"]
+        result["fallback_triggered"] = telemetry["fallback_triggered"]
+        result["llm_latency_ms"] = telemetry["llm_latency_ms"]
+        result["llm_telemetry"] = telemetry
+        return result
+    finally:
+        end_llm_telemetry(token)
 
 
 def main():

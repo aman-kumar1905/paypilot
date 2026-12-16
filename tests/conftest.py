@@ -18,6 +18,14 @@ def isolate_test_environment(monkeypatch):
     NVIDIA_API_KEY using monkeypatch.setenv().
     """
     monkeypatch.setenv("NVIDIA_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.delenv("NVIDIA_MODEL", raising=False)
+    monkeypatch.delenv("SUPERVISOR_MODEL", raising=False)
+    monkeypatch.delenv("AGGREGATOR_MODEL", raising=False)
+    monkeypatch.delenv("RECOVERY_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.setenv("DATA_BACKEND", "csv")
     monkeypatch.setenv("JOB_STORE_BACKEND", "memory")
     monkeypatch.setenv("RATE_LIMIT_BACKEND", "memory")

@@ -17,6 +17,9 @@ export interface HealthResponse {
   status: string;
   service: string;
   llm_provider: string;
+  provider_used?: string;
+  fallback_triggered?: boolean;
+  llm_latency_ms?: number;
   model: string;
   is_live_llm: boolean;
   timestamp: string;
@@ -67,6 +70,9 @@ export interface ExecutionMetadata {
   executed_agents: string[];
   execution_duration_ms: number;
   llm_provider: string;
+  provider_used?: string;
+  fallback_triggered?: boolean;
+  llm_latency_ms?: number;
   model: string;
   is_live_llm: boolean;
   success: boolean;
@@ -84,6 +90,9 @@ export interface AnalyzeResponse {
   final_answer: string;
   estimated_recovery: Record<string, any>;
   llm_provider: string;
+  provider_used?: string;
+  fallback_triggered?: boolean;
+  llm_latency_ms?: number;
   model: string;
   is_live_llm: boolean;
   node_models?: Record<string, string> | null;
@@ -206,6 +215,9 @@ export interface ConfigDiagnosticsSchema {
   status: string;
   environment: string;
   llm_provider: string;
+  provider_used?: string;
+  fallback_triggered?: boolean;
+  llm_latency_ms?: number;
   model: string;
   database_backend: string;
   job_store: string;
@@ -230,4 +242,42 @@ export interface TransactionRecord {
   product_category: 'Electronics' | 'Fashion' | 'Beauty' | 'Home' | 'Grocery' | string;
   refund_status: 'NO_REFUND' | 'REFUNDED' | 'PENDING' | string;
   checkout_step_reached: 'CART' | 'SHIPPING' | 'PAYMENT' | 'PAYMENT_COMPLETED' | string;
+}
+
+export interface OverviewSummarySchema {
+  total_gross_volume_inr: number;
+  realized_revenue_inr: number;
+  gross_failed_value_inr: number;
+  overall_success_rate_pct: number;
+  recoverable_opportunity_inr: number;
+  total_transactions: number;
+  successful_transactions: number;
+  failed_transactions: number;
+  mobile_conversion_rate_pct: number;
+  desktop_conversion_rate_pct: number;
+  mobile_desktop_gap_pct: number;
+}
+
+export interface OverviewMonthlyPoint {
+  period: string;
+  gross_volume_inr: number;
+  realized_revenue_inr: number;
+  recoverable_inr: number;
+  success_rate_pct: number;
+}
+
+export interface OverviewPaymentMethodHealth {
+  method: string;
+  share_pct: number;
+  success_rate_pct: number;
+  lost_inr: number;
+  total_attempts: number;
+}
+
+export interface OverviewAnalyticsResponse {
+  summary: OverviewSummarySchema;
+  monthly_trend: OverviewMonthlyPoint[];
+  payment_methods: OverviewPaymentMethodHealth[];
+  recent_transactions: TransactionRecord[];
+  timestamp: string;
 }
