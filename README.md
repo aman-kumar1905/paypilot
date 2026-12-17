@@ -1,151 +1,112 @@
-# PayPilot — Autonomous Enterprise Revenue Recovery Engine
+<div align="center">
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent_Workflow-blue?style=flat-square)](https://langchain-ai.github.io/langgraph/)
-[![3-Tier Failover](https://img.shields.io/badge/LLM_Failover-Groq_→_Gemini_→_Nemotron-76B900?style=flat-square)](https://console.groq.com)
-[![React 18](https://img.shields.io/badge/React-18.3-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Pytest](https://img.shields.io/badge/Pytest-382_Passed-brightgreen?style=flat-square&logo=pytest&logoColor=white)](https://pytest.org)
-[![Vitest](https://img.shields.io/badge/Vitest-28_Passed-6E9F18?style=flat-square&logo=vitest&logoColor=white)](https://vitest.dev)
-[![Render Live](https://img.shields.io/badge/Render-Live_Production-46E3B7?style=flat-square&logo=render&logoColor=white)](https://paypilot-frontend-cptp.onrender.com)
+<h1>PayPilot</h1>
 
-**PayPilot** is an AI-native financial intelligence and revenue recovery platform built with **FastAPI**, **LangGraph**, **Pandas**, and **React 18 + TypeScript**. It diagnoses e-commerce and fintech revenue leakages across payment gateways, checkout funnels, customer cohorts, and category refund anomalies from live transactional data, then streams mathematically grounded, INR-quantified recovery briefs (`P1–P4`) with deterministic verification.
+<p><strong>AI-powered payment failure diagnostics &amp; financial ops copilot — deterministic Python math, 3-tier LLM failover, and live SSE streaming.</strong></p>
 
----
+<p>
+  <a href="https://paypilot-frontend-cptp.onrender.com"><img src="https://img.shields.io/badge/Live_Demo-Render_Production-006c49?style=for-the-badge&logo=render&logoColor=white" alt="Live Demo" /></a>
+  <a href="https://fastapi.tiangolo.com"><img src="https://img.shields.io/badge/Python_3.13-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="Python FastAPI" /></a>
+  <a href="https://react.dev"><img src="https://img.shields.io/badge/React_18-TypeScript_%2B_Vite-3178C6?style=for-the-badge&logo=react&logoColor=white" alt="React TypeScript Vite" /></a>
+  <a href="#architecture"><img src="https://img.shields.io/badge/LLM_Failover-Groq_·_Gemini_·_NVIDIA-76B900?style=for-the-badge" alt="Groq Gemini NVIDIA" /></a>
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Tests-382_Backend_%2B_28_Frontend-16a34a?style=for-the-badge&logo=pytest&logoColor=white" alt="Tests Passing" /></a>
+</p>
 
-## Live Demo & Production Links
+<p>
+  <a href="#live-demo">Live Demo</a> &nbsp;·&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#benchmarks">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="#engineering-decisions">Engineering Decisions</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a>
+</p>
 
-| Component | Platform | URL | Notes |
-| :--- | :--- | :--- | :--- |
-| **Live App** | Render Static Site | [https://paypilot-frontend-cptp.onrender.com](https://paypilot-frontend-cptp.onrender.com) | Direct-access demo UI with automatic cold-start warmup banner |
-| **Backend Health API** | Render Web Service | [https://paypilot-pjye.onrender.com/health](https://paypilot-pjye.onrender.com/health) | Live JSON probe (`groq` primary); Render free-tier cold start takes **~30–50s** on first hit after inactivity |
-| **System Readiness API** | Render Web Service | [https://paypilot-pjye.onrender.com/ready](https://paypilot-pjye.onrender.com/ready) | Confirms dataset, analytics cache, LLM tiers, and job runner state |
-
-> **Scope & Accuracy Note:** PayPilot detects revenue-at-risk, computes deterministic financial attribution over the synthetic 15,000-row benchmark dataset (`data/processed/merchant_transactions.csv`), and ranks `P1–P4` recovery recommendations. All estimated recoverable revenue figures are **model projections based on historical transaction patterns, not confirmed or actual recovered revenue**.
-
----
-
-## Core Engineering Highlights
-
-- **Zero-Mock Live Data Across Every Route:** `OverviewPage`, `TransactionsPage`, and `AnalyticsPage` run end-to-end on live 15,000-row `merchant_transactions.csv` endpoints (`/api/v1/analytics/overview`, `/api/v1/transactions`, `/api/v1/analytics/breakdown`) with strict cross-page parity (`mockData.ts` completely removed).
-- **Real-Time AI Copilot (`Intelligence` Tab):**
-  - Live **Server-Sent Events (SSE)** token streaming via `POST /api/v1/analyze/stream` (`X-Accel-Buffering: no`) with seamless fallback to `POST /api/v1/jobs` + adaptive polling (`1000ms` × 3 → `2500ms`, `429 Retry-After` backoff).
-  - Horizontal **Agent Pipeline Stepper** (`Supervisor → 4 Pandas Specialists → Aggregator → Recovery Synthesis`) with live per-stage millisecond timings.
-  - **Reliability Badge** (`Primary` vs `Failover Active` + active provider + `llm_latency_ms`) and deterministic **Numbers Verified** grounding gate (`verify_grounded_numbers`) checking currency (`INR`/`₹`/`Rs.`) and percentage claims against specialist outputs.
-- **3-Tier Speed-First LLM Failover:** Configurable via `LLM_PROVIDER_ORDER` defaulting to **`groq` (`openai/gpt-oss-120b`) → `gemini-flash` (`gemini-2.5-flash`) → `nvidia-nemotron` (`nvidia/nemotron-3.5-lightning-30b-a3b`)**, backed by concurrency-safe `ContextVar` telemetry, NVIDIA circuit breaker protection, secret redaction, and clean HTTP `503` handling if all configured tiers fail.
-- **Performance & Bundle Polish:**
-  - Heuristic-first `<1 ms` domain routing in `supervisor.py` (with LLM fallback for ambiguous queries) and zero-LLM deterministic evidence merging in `aggregator.py`, reducing per-request LLM inference from 3 sequential calls down to 1 capped synthesis call (`max_tokens=900`, `temperature=0.1`).
-  - `_TXN_RECORDS_CACHE` DataFrame keying (`(id(df), len(df))`) cutting warm transaction ledger queries to `<3 ms`.
-  - Vite vendor & chart code-splitting (`charts-vendor`, `react-vendor`, `icons-vendor`, `index`) eliminating all `>500 kB` production bundle warnings.
+</div>
 
 ---
 
-## Verified Benchmarks & Testing
+<a name="live-demo"></a>
 
-| Metric / Check | Before Optimization | Verified Current Result | Measurement Scope |
-| :--- | :--- | :--- | :--- |
-| **End-to-End AI Investigation Latency** | `~55–65s` (3 sequential LLM calls) | **`~2.58s`** live SSE stream (`TTFE 2.14 ms` · `TTFT 1.04s`) | Preset #1 on `POST /api/v1/analyze/stream` (`groq` / `openai/gpt-oss-120b`, `21/21` grounded metrics verified) |
-| **4 Pandas Specialist Agents** | `~292 ms` | **`~42.9 ms`** total | Live stream execution (`revenue`, `payment`, `checkout`, `customer`) |
-| **Warm `GET /api/v1/transactions`** | `~95–132 ms` | **`1.29 ms`** handler (**`2.67 ms`** HTTP; **`2.5 ms`** filtered HTTP) | Local cached DataFrame benchmark over 15,000 CSV rows |
-| **Overview & Breakdown Analytics** | `—` | **`1.26 ms`** warm (`/overview`) · **`1.19 ms`** warm (`/breakdown`) | Local live probe with strict cross-endpoint parity verified |
-| **Backend Automated Tests (`pytest`)** | `349 passed` | **`382 passed`** in `23.41s` | Full suite covering security, 3-tier failover, SSE streaming, grounding verifier, pagination, quotas |
-| **Frontend Checks (`tsc` + `vite` + `vitest`)** | `17 passed` | **`28 passed`** (`8` gated live tests skipped) · `tsc --noEmit` `0` errors · `vite build` **`1.47s`** | Split bundles: `charts-vendor` (`393.13 kB`), `react-vendor` (`143.06 kB`), `index` (`136.40 kB`), `icons-vendor` (`19.45 kB`) |
+> [!TIP]
+> **Live Production Environment**
+> - **Live Dashboard:** [https://paypilot-frontend-cptp.onrender.com](https://paypilot-frontend-cptp.onrender.com) *(direct analyst access — no login wall)*
+> - **Backend Health API:** [https://paypilot-pjye.onrender.com/health](https://paypilot-pjye.onrender.com/health)
+> - **Cold-Start Note:** Hosted on Render's free tier; initial wake-up after inactivity takes **~30–50s** and is handled automatically by the built-in frontend warmup banner.
 
 ---
 
-## Screenshots
-
-> Add live UI captures below once ready (e.g., under `docs/screenshots/`):
-
-| View | Capture |
-| :--- | :--- |
-| **Financial Overview** | _Drop Overview screenshot here_ |
-| **Transactions Ledger (15k CSV)** | _Drop Transactions screenshot here_ |
-| **Diagnostic Analytics Hub** | _Drop Analytics screenshot here_ |
-| **AI Intelligence Center (Live SSE & Grounding Badge)** | _Drop Intelligence screenshot here_ |
-
----
+<a name="architecture"></a>
 
 ## System Architecture
 
-```text
-                                  +-------------------------+
-                                  |     Merchant / User     |
-                                  |       (React UI)        |
-                                  +------------+------------+
-                                               |
-                         POST /api/v1/analyze/stream  (fallback: POST /api/v1/jobs)
-                                               v
-                                  +-------------------------+
-                                  |     FastAPI Backend     |
-                                  |  Session Auth / Quotas  |
-                                  +------------+------------+
-                                               |
-                                               v
-+---------------------------------------------------------------------------------------------------+
-|                                   LangGraph Multi-Agent Pipeline                                  |
-|                                                                                                   |
-|  [ START ] --> [ Supervisor Router ]  (Heuristic-first <1ms; LLM fallback on ambiguous queries)   |
-|                        |                                                                          |
-|                        v                                                                          |
-|      +-----------------+-----------------+-----------------+-----------------+                    |
-|      | Revenue Agent   | Payment Agent   | Checkout Agent  | Customer Agent  |                    |
-|      | (Pandas / CSV)  | (Pandas / CSV)  | (Pandas / CSV)  | (Pandas / CSV)  |                    |
-|      +-----------------+-----------------+-----------------+-----------------+                    |
-|                        |                                                                          |
-|                        v                                                                          |
-|            [ Deterministic Evidence Aggregator ]  (Zero-LLM consolidation, <1ms)                  |
-|                        |                                                                          |
-|                        v                                                                          |
-|            [ Recovery Engine & Grounding Gate ]                                                   |
-|              1. Deterministic P1-P4 Scoring (0-100)                                               |
-|              2. 3-Tier Streaming Synthesis (Groq -> Gemini Flash -> NVIDIA Nemotron)              |
-|              3. Post-Generation Verifier (verify_grounded_numbers -> Numbers Verified)            |
-|                        |                                                                          |
-|                        v                                                                          |
-|                    [ END / SSE Complete Payload ]                                                 |
-+---------------------------------------------------------------------------------------------------+
+PayPilot strictly separates **deterministic financial math** from **natural-language synthesis** inside a LangGraph pipeline:
+
+```mermaid
+flowchart LR
+    UI["React + Vite Dashboard"] -->|"POST /api/v1/analyze/stream"| API["FastAPI API Layer"]
+    API -->|"Auth & Quotas"| ROUTER["Heuristic Query Router (<1ms)"]
+    ROUTER -->|"Parallel Dispatch"| CSV["15k-Row CSV Analytics Engine (_TXN_RECORDS_CACHE)"]
+    ROUTER -->|"Evidence Bundle"| LLM["3-Tier LLM Failover (Groq openai/gpt-oss-120b -> Gemini Flash -> NVIDIA Nemotron)"]
+    CSV -->|"Deterministic Metrics"| LLM
+    LLM -->|"Raw Synthesis"| VERIFIER["Deterministic Number Verifier"]
+    CSV -->|"Ground Truth Pool"| VERIFIER
+    VERIFIER -->|"Verified Brief + Telemetry"| SSE["Live SSE Token Stream + Pipeline Stepper"]
 ```
 
-### Priority Scoring Formula (`backend/agents/recovery_agent.py`)
+---
 
-Candidate actions are scored deterministically out of `100.0` before LLM synthesis:
+<a name="benchmarks"></a>
 
-$$\text{Priority Score} = \left(\frac{\text{Estimated Impact}}{\text{Max Impact}} \times 40\right) + (\text{Confidence} \times 25) + (\text{Urgency Weight} \times 20) + (\text{Effort Weight} \times 15)$$
+## Before vs. After Engineering Impact
 
-| Component | Weight | Details |
-| :--- | :--- | :--- |
-| **Normalized Impact** | `40.0 pts` | Relative recoverable revenue opportunity in INR |
-| **Statistical Confidence** | `25.0 pts` | Data reliability score ($0.0 \le C \le 1.0$) |
-| **Operational Urgency** | `20.0 pts` | `High` (`1.0`), `Medium` (`0.6`), `Low` (`0.3`) |
-| **Implementation Effort** | `15.0 pts` | `Low` / Quick-Win (`1.0`), `Medium` (`0.667`), `High` (`0.333`) |
+All numbers below come directly from verified local/live benchmarks and automated CI test runs:
+
+| Engineering Area | Baseline | Current Upgraded System | Impact |
+| :--- | :--- | :--- | :--- |
+| **End-to-End AI Investigation** | `~60s` blocking (3 sequential LLM calls) | **`~2.58s`** live SSE stream (`TTFE 2.14 ms` · `TTFT 1.04s`) | **~23× faster** end-to-end |
+| **Warm `GET /api/v1/transactions`** | `~95–132 ms` (rebuilt records on explicit `df`) | **`1.29 ms` handler** (`2.67 ms` HTTP · `2.5 ms` filtered) | **~50× speedup** |
+| **Data Layer** | Static mock payloads | **100% Live 15,000-row CSV pipeline** (`/overview`, `/transactions`, `/breakdown`) | Zero `mockData.ts` |
+| **Hallucination Control** | Unverified LLM prose | **Deterministic `Numbers Verified` grounding gate** (`verify_grounded_numbers`) | `21/21` metrics verified |
+| **Frontend Build** | `>500 kB` chunk warning | **Split vendor chunks** (`charts`, `react`, `icons`, `index`) · **`1.47s` build** | **0 warnings** |
+| **Test Suite** | `349` backend tests | **`382` backend `pytest` + `28` frontend `Vitest` passing**, clean `tsc --noEmit` | Full regression gate |
 
 ---
 
-## Key API Endpoints
+<a name="engineering-decisions"></a>
 
-| Method & Path | Role | Description |
-| :--- | :--- | :--- |
-| `GET /health` | Public | Returns active top LLM tier (`provider`, `model`, `is_live_llm`) for cold-start detection |
-| `GET /ready` | Public | Verifies dataset load, analytics engine, LLM tiers, and background job worker readiness |
-| `POST /api/v1/auth/session` | Public (`Origin` checked) | Issues HMAC `pps_*` analyst session token (or returns `{ auth_required: false }` in local unauthenticated dev) |
-| `GET /api/v1/analytics/overview` | Analyst | Cached headline KPIs, monthly trajectory, payment method health, and recent CSV rows |
-| `GET /api/v1/transactions` | Analyst | Cached paginated (`1–100`/page), filterable (`status`, `payment_method`/`gateway`, `device_type`, `search`) CSV ledger |
-| `GET /api/v1/analytics/breakdown` | Analyst | Cached funnel progression, mobile vs. desktop gap, payment rail comparison, top failures, category refunds, daily trend |
-| `POST /api/v1/analyze/stream` | Analyst | Live SSE stream (`step`, `token`, `complete`, `error`) with per-stage timings and verified `AnalyzeResponse` |
-| `POST /api/v1/analyze` | Analyst | Synchronous `AnalyzeResponse` with runtime `provider_used`, `fallback_triggered`, `llm_latency_ms`, and `numbers_verified` |
-| `POST /api/v1/jobs` & `GET /api/v1/jobs/{job_id}` | Analyst | Asynchronous investigation queue & isolated-bucket (`120/60s`) polling endpoint |
-| `GET /admin/slo`, `/admin/audit`, `/admin/config`, `/admin/traces/{trace_id}` | Admin | Enterprise SLO tracking, compliance audit ledger, redacted diagnostics, and trace spans |
+## Core Capabilities & Why This Architecture?
+
+- **Deterministic Python Math Before LLM Synthesis:** Four Pandas specialist nodes (`revenue_agent`, `payment_agent`, `checkout_agent`, `customer_agent`) compute exact totals, failure rates, device gaps, and `P1–P4` priority scores in **`~42.9 ms`**, ensuring the LLM never performs arithmetic and reducing synthesis prompt bloat.
+- **Single-Call Inference Optimization (`~60s` → `~2.58s`):** Clear domain queries route via a `<1 ms` heuristic classifier (`supervisor.py`) with LLM fallback reserved only for ambiguous inputs, while `aggregator.py` merges specialist outputs deterministically in `<1 ms` — leaving a single bounded LLM synthesis call (`max_tokens=900`, `temperature=0.1`).
+- **3-Tier Speed-First Failover (`groq` → `gemini-flash` → `nvidia-nemotron`):** Configured via `LLM_PROVIDER_ORDER` with per-request `ContextVar` telemetry isolation (`provider_used`, `fallback_triggered`, `llm_latency_ms`), circuit breaking, and automatic failover on `429`s, timeouts, or `5xx` errors without leaking keys.
+- **Resilient SSE Streaming + Adaptive Job Fallback:** `POST /api/v1/analyze/stream` flushes live `step` timings and `token` deltas (`X-Accel-Buffering: no`) into the UI Pipeline Stepper; if a proxy interrupts the stream before `complete`, the client transparently falls back to `POST /api/v1/jobs` with adaptive `1000ms → 2500ms` polling and `Retry-After` handling.
 
 ---
 
-## Local Development Setup
+## Product Preview
+
+> Ready for live dashboard captures (drop screenshots under `docs/screenshots/` and replace the placeholders below).
+
+| Screen | Focus | Preview Slot |
+| :--- | :--- | :--- |
+| **Overview** | Live 15k-row KPIs, monthly trajectory, payment gateway health, and multi-currency formatting (`INR`, `USD`, `GBP`, `EUR`, `JPY`). | _Overview capture slot (`docs/screenshots/overview.png`)_ |
+| **Analytics** | Real CSV funnel progression (`Payment Initiated` → `Attempt Submitted` → `Completed Order`), Mobile vs. Desktop conversion gap, failure taxonomy, and category refunds. | _Analytics capture slot (`docs/screenshots/analytics.png`)_ |
+| **Transactions** | Server-paginated (`25`/page), sub-3ms filtered 15,000-row ledger (`SUCCESS`, `FAILED`, `DROPPED`, `REFUNDED`) with slide-over Diagnostic Inspector Drawer. | _Transactions capture slot (`docs/screenshots/transactions.png`)_ |
+| **Live SSE Intelligence** | Live Agent Pipeline Stepper, streaming executive brief, Provider Reliability badge (`Primary` / `Failover Active`), and `Numbers Verified` grounding pill. | _Intelligence capture slot (`docs/screenshots/intelligence.png`)_ |
+
+---
+
+<a name="quick-start"></a>
+
+## Technical Reference & Setup
+
+<details>
+<summary><strong>1. Local Development Setup (Backend + Frontend + Tests)</strong></summary>
 
 ### Prerequisites
 - **Python 3.11+** (Python 3.13 supported)
 - **Node.js 18+** and `npm`
 
-### 1. Backend Setup
+### Backend Setup
 
 ```bash
 git clone https://github.com/aman-kumar1905/paypilot.git
@@ -158,41 +119,43 @@ pip install -r requirements.txt
 pip install -r requirements-dev.txt
 
 cp .env.example .env             # Optional: add GROQ_API_KEY, GEMINI_API_KEY, NVIDIA_API_KEY
-
 uvicorn backend.api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
-Backend API: `http://localhost:8000` (Swagger docs: `http://localhost:8000/docs`).
 
-### 2. Frontend Setup
+Backend API runs at `http://localhost:8000` (Swagger UI: `http://localhost:8000/docs`).
+
+### Frontend Setup
 
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Frontend UI: `http://localhost:5173`.
 
-### 3. Run Automated Verification
+Frontend UI runs at `http://localhost:5173`.
+
+### Verification Commands
 
 ```bash
-# Backend unit & integration tests (382 tests)
+# Backend unit & integration tests (382 passing)
 pytest -q
 
-# Frontend typecheck, Vitest unit tests, and production bundle build
+# Frontend typecheck, Vitest unit tests (28 passing, 8 gated live tests skipped), and build
 cd frontend
 npx tsc --noEmit
 npm test
 npm run build
 ```
 
----
+</details>
 
-## Key Environment Variables
+<details>
+<summary><strong>2. Environment Variables Configuration</strong></summary>
 
 Copy `.env.example` to `.env` for local runs (never commit `.env`):
 
 ```ini
-# Speed-First 3-Tier LLM Failover Order
+# Speed-First 3-Tier LLM Failover Chain
 LLM_PROVIDER=nvidia
 LLM_PROVIDER_ORDER=groq,gemini-flash,nvidia-nemotron
 
@@ -214,16 +177,36 @@ AGGREGATOR_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 RECOVERY_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 
-# Origin Allowlist & Auth
+# Origin Allowlist, Dataset & Auth
 CORS_ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000
+DATA_PATH=data/processed/merchant_transactions.csv
 REQUIRE_AUTH=false
 PAYPILOT_API_KEY=
 PAYPILOT_ADMIN_KEY=
 ```
 
----
+</details>
 
-## Repository Directory Structure
+<details>
+<summary><strong>3. API Endpoints Reference</strong></summary>
+
+| Method & Path | Role | Purpose |
+| :--- | :--- | :--- |
+| `GET /health` | Public | Liveness probe reporting active primary tier (`provider`, `model`, `is_live_llm`) |
+| `GET /ready` | Public | Readiness probe verifying CSV dataset, analytics engine, LLM config, and job runner |
+| `POST /api/v1/auth/session` | Public (`Origin` checked) | Issues HMAC `pps_*` analyst token (or returns `auth_required: false` in local dev) |
+| `GET /api/v1/analytics/overview` | Analyst | Cached KPIs, monthly trajectory, payment method health, and recent CSV rows |
+| `GET /api/v1/transactions` | Analyst | Cached paginated (`1–100`), filterable (`status`, `payment_method`/`gateway`, `device_type`, `search`) CSV ledger |
+| `GET /api/v1/analytics/breakdown` | Analyst | Cached funnel, mobile/desktop disparity, rail comparison, top failure reasons, category refunds, daily trend |
+| `POST /api/v1/analyze/stream` | Analyst | SSE stream (`step`, `token`, `complete`, `error`) with per-stage latency and `numbers_verified` |
+| `POST /api/v1/analyze` | Analyst | Synchronous `AnalyzeResponse` with runtime telemetry and `P1–P4` recovery actions |
+| `POST /api/v1/jobs` & `GET /api/v1/jobs/{job_id}` | Analyst | Asynchronous background job submission and `120/60s`-bucketed polling |
+| `GET /admin/slo`, `/admin/audit`, `/admin/config`, `/admin/traces/{trace_id}` | Admin | Enterprise SLO checks, compliance audit events, redacted diagnostics, and trace spans |
+
+</details>
+
+<details>
+<summary><strong>4. Project Structure</strong></summary>
 
 ```text
 paypilot/
@@ -265,6 +248,8 @@ paypilot/
 ├── render.yaml                    # Render IaC Blueprint (web service + static site)
 └── tests/                         # Pytest test suite (382 passing tests)
 ```
+
+</details>
 
 ---
 
