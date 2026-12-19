@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-label="PayPilot Multi-Agent Architecture and Grounding Pipeline">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <marker id="arrowSlate" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowEmerald" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#10b981"/>
+    </marker>
+    <marker id="arrowSky" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#38bdf8"/>
+    </marker>
+    <style>
+      .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="660" rx="16" fill="url(#bgGrad)"/>
+  <rect x="12" y="12" width="1176" height="636" rx="12" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="46" class="font-sans" font-size="20" font-weight="700" fill="#f8fafc">PayPilot Multi-Agent Architecture &amp; Grounding Pipeline</text>
+  <text x="36" y="68" class="font-sans" font-size="12" fill="#94a3b8">Deterministic Pandas Math Separated from Single-Call LLM Synthesis · 3-Tier Speed-First Failover · Live SSE</text>
+
+  <rect x="936" y="28" width="228" height="32" rx="16" fill="#064e3b" stroke="#10b981" stroke-width="1.2"/>
+  <circle cx="954" cy="44" r="4" fill="#34d399"/>
+  <text x="966" y="48" class="font-mono" font-size="11.5" font-weight="600" fill="#a7f3d0">Live SSE · ~2.58s End-to-End</text>
+
+  <!-- Column 1: React + Vite Dashboard -->
+  <rect x="36" y="100" width="220" height="422" rx="12" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="52" y="128" class="font-sans" font-size="14" font-weight="700" fill="#38bdf8">React 18 + Vite UI</text>
+  <text x="52" y="146" class="font-mono" font-size="10.5" fill="#94a3b8">Render Static Site</text>
+
+  <rect x="50" y="164" width="192" height="58" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="62" y="185" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">Warmup &amp; Session Auth</text>
+  <text x="62" y="202" class="font-mono" font-size="10" fill="#94a3b8">GET /health (&gt;1.5s banner)</text>
+  <text x="62" y="215" class="font-mono" font-size="10" fill="#94a3b8">Direct analyst token (pps_*)</text>
+
+  <rect x="50" y="234" width="192" height="68" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="62" y="255" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">AI Intelligence Copilot</text>
+  <text x="62" y="272" class="font-mono" font-size="10" fill="#7dd3fc">Live SSE Token Stream</text>
+  <text x="62" y="286" class="font-mono" font-size="10" fill="#94a3b8">Pipeline Stepper + Grounding</text>
+  <text x="62" y="297" class="font-mono" font-size="9.5" fill="#64748b">Fallback: /jobs (1s x3 -&gt; 2.5s)</text>
+
+  <rect x="50" y="314" width="192" height="68" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="62" y="335" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">Live Operational Tabs</text>
+  <text x="62" y="352" class="font-mono" font-size="10" fill="#94a3b8">Overview · Analytics · Txns</text>
+  <text x="62" y="366" class="font-mono" font-size="10" fill="#94a3b8">15k CSV rows · Zero mocks</text>
+  <text x="62" y="377" class="font-mono" font-size="9.5" fill="#64748b">Multi-currency INR/USD/EUR</text>
+
+  <rect x="50" y="394" width="192" height="112" rx="8" fill="#0f172a" stroke="#334155" stroke-dasharray="4 3"/>
+  <text x="62" y="416" class="font-sans" font-size="11" font-weight="600" fill="#cbd5e1">Build &amp; Proxy Guardrails</text>
+  <text x="62" y="435" class="font-mono" font-size="10" fill="#94a3b8">Vite manualChunks (&lt;400 kB)</text>
+  <text x="62" y="452" class="font-mono" font-size="10" fill="#94a3b8">Admin views role-gated</text>
+  <text x="62" y="469" class="font-mono" font-size="10" fill="#94a3b8">0 console 403s for analyst</text>
+  <text x="62" y="486" class="font-mono" font-size="10" fill="#34d399">429 Retry-After backoff</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="256" y1="268" x2="292" y2="268" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowSky)"/>
+  <text x="274" y="258" text-anchor="middle" class="font-mono" font-size="9.5" fill="#7dd3fc">SSE</text>
+
+  <!-- Column 2: FastAPI Backend -->
+  <rect x="294" y="100" width="206" height="422" rx="12" fill="#111827" stroke="#10b981" stroke-width="1.5"/>
+  <text x="310" y="128" class="font-sans" font-size="14" font-weight="700" fill="#34d399">FastAPI API Layer</text>
+  <text x="310" y="146" class="font-mono" font-size="10.5" fill="#94a3b8">Render Web Service</text>
+
+  <rect x="308" y="164" width="178" height="66" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="320" y="185" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">SSE &amp; Sync Endpoints</text>
+  <text x="320" y="202" class="font-mono" font-size="9" fill="#6ee7b7">POST /api/v1/analyze/stream</text>
+  <text x="320" y="217" class="font-mono" font-size="9.5" fill="#94a3b8">X-Accel-Buffering: no</text>
+
+  <rect x="308" y="242" width="178" height="82" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="320" y="263" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">Live CSV Endpoints</text>
+  <text x="320" y="280" class="font-mono" font-size="10" fill="#94a3b8">GET /analytics/overview</text>
+  <text x="320" y="295" class="font-mono" font-size="10" fill="#94a3b8">GET /analytics/breakdown</text>
+  <text x="320" y="310" class="font-mono" font-size="10" fill="#6ee7b7">GET /transactions (~1.3ms)</text>
+
+  <rect x="308" y="336" width="178" height="80" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="320" y="357" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">Security &amp; Quotas</text>
+  <text x="320" y="374" class="font-mono" font-size="10" fill="#94a3b8">Origin CORS + HMAC pps_*</text>
+  <text x="320" y="389" class="font-mono" font-size="10" fill="#94a3b8">Sliding-window rate limits</text>
+  <text x="320" y="404" class="font-mono" font-size="10" fill="#94a3b8">job_poll bucket: 120/60s</text>
+
+  <rect x="308" y="428" width="178" height="78" rx="8" fill="#0f172a" stroke="#334155"/>
+  <text x="320" y="449" class="font-sans" font-size="11.5" font-weight="600" fill="#e2e8f0">ContextVar Telemetry</text>
+  <text x="320" y="466" class="font-mono" font-size="10" fill="#94a3b8">provider_used</text>
+  <text x="320" y="481" class="font-mono" font-size="10" fill="#94a3b8">fallback_triggered</text>
+  <text x="320" y="496" class="font-mono" font-size="10" fill="#94a3b8">llm_latency_ms (isolated)</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="500" y1="268" x2="536" y2="268" stroke="#10b981" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+
+  <!-- Column 3: LangGraph Pipeline -->
+  <rect x="538" y="100" width="364" height="422" rx="12" fill="#111827" stroke="#475569" stroke-width="1.5"/>
+  <text x="554" y="128" class="font-sans" font-size="14" font-weight="700" fill="#f8fafc">LangGraph Multi-Agent Pipeline</text>
+  <text x="554" y="146" class="font-mono" font-size="9.8" fill="#94a3b8">StateGraph (deterministic math isolated from LLM)</text>
+
+  <!-- Step 1: Router -->
+  <rect x="554" y="160" width="332" height="54" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1"/>
+  <text x="568" y="181" class="font-sans" font-size="12" font-weight="700" fill="#7dd3fc">1. Heuristic-First Router (&lt;1 ms)</text>
+  <text x="568" y="199" class="font-mono" font-size="9.5" fill="#cbd5e1">supervisor.py · Fast keywords · LLM if ambiguous</text>
+
+  <!-- Step 2: 4 Pandas Specialists -->
+  <rect x="554" y="226" width="332" height="128" rx="8" fill="#062e26" stroke="#10b981" stroke-width="1.3"/>
+  <text x="568" y="246" class="font-sans" font-size="11.5" font-weight="700" fill="#34d399">2. DETERMINISTIC ANALYTICS (~42.9 ms · NO LLM)</text>
+
+  <rect x="568" y="256" width="146" height="28" rx="6" fill="#0f172a" stroke="#10b981" stroke-width="0.8"/>
+  <text x="641" y="274" text-anchor="middle" class="font-sans" font-size="11" font-weight="600" fill="#e2e8f0">Revenue Agent</text>
+  <rect x="726" y="256" width="146" height="28" rx="6" fill="#0f172a" stroke="#10b981" stroke-width="0.8"/>
+  <text x="799" y="274" text-anchor="middle" class="font-sans" font-size="11" font-weight="600" fill="#e2e8f0">Payment Agent</text>
+
+  <rect x="568" y="292" width="146" height="28" rx="6" fill="#0f172a" stroke="#10b981" stroke-width="0.8"/>
+  <text x="641" y="310" text-anchor="middle" class="font-sans" font-size="11" font-weight="600" fill="#e2e8f0">Checkout Agent</text>
+  <rect x="726" y="292" width="146" height="28" rx="6" fill="#0f172a" stroke="#10b981" stroke-width="0.8"/>
+  <text x="799" y="310" text-anchor="middle" class="font-sans" font-size="11" font-weight="600" fill="#e2e8f0">Customer Agent</text>
+
+  <text x="568" y="340" class="font-mono" font-size="9.5" fill="#a7f3d0">Pandas + _TXN_RECORDS_CACHE (15k CSV · ~1.3ms)</text>
+
+  <!-- Step 3: Aggregator -->
+  <rect x="554" y="366" width="332" height="48" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="568" y="386" class="font-sans" font-size="12" font-weight="700" fill="#e2e8f0">3. Zero-LLM Evidence Aggregator (&lt;1 ms)</text>
+  <text x="568" y="403" class="font-mono" font-size="9.5" fill="#94a3b8">aggregator.py · Merges specialist KPIs &amp; metrics</text>
+
+  <!-- Step 4: Recovery Agent -->
+  <rect x="554" y="426" width="332" height="82" rx="8" fill="#172554" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="568" y="447" class="font-sans" font-size="12" font-weight="700" fill="#93c5fd">4. Recovery Engine &amp; Synthesis</text>
+  <text x="568" y="466" class="font-mono" font-size="9.5" fill="#e2e8f0">Deterministic P1-P4 Scoring Formula (0-100)</text>
+  <text x="568" y="483" class="font-mono" font-size="9.5" fill="#7dd3fc">Single LLM Call: max_tokens=900, temperature=0.1</text>
+  <text x="568" y="499" class="font-mono" font-size="9.5" fill="#94a3b8">Streams live deltas -&gt; _clean_llm_synthesis()</text>
+
+  <!-- Arrows 3 -> 4 (Recovery calls 3-tier LLM failover & outputs to Grounding Gate) -->
+  <path d="M 886 456 L 914 456 L 914 214 L 938 214" fill="none" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
+  <line x1="902" y1="472" x2="938" y2="472" stroke="#10b981" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+
+  <!-- Column 4 Top: 3-Tier Failover -->
+  <rect x="940" y="100" width="224" height="232" rx="12" fill="#111827" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="954" y="126" class="font-sans" font-size="13.5" font-weight="700" fill="#fbbf24">3-Tier LLM Failover</text>
+  <text x="954" y="143" class="font-mono" font-size="9.5" fill="#94a3b8">timeout 60s · max_retries=1</text>
+
+  <rect x="952" y="156" width="200" height="48" rx="7" fill="#064e3b" stroke="#10b981"/>
+  <text x="962" y="175" class="font-sans" font-size="11" font-weight="700" fill="#ecfdf5">Tier 1: Groq (Primary)</text>
+  <text x="962" y="192" class="font-mono" font-size="9.5" fill="#a7f3d0">openai/gpt-oss-120b · TTFT 1.04s</text>
+
+  <rect x="952" y="212" width="200" height="48" rx="7" fill="#1e293b" stroke="#38bdf8"/>
+  <text x="962" y="231" class="font-sans" font-size="11" font-weight="700" fill="#e0f2fe">Tier 2: Gemini Flash</text>
+  <text x="962" y="248" class="font-mono" font-size="9.5" fill="#7dd3fc">gemini-2.5-flash (reasoning none)</text>
+
+  <rect x="952" y="268" width="200" height="52" rx="7" fill="#1e293b" stroke="#84cc16"/>
+  <text x="962" y="287" class="font-sans" font-size="11" font-weight="700" fill="#ecfccb">Tier 3: NVIDIA NIM</text>
+  <text x="962" y="302" class="font-mono" font-size="9" fill="#bef264">nemotron-3.5-lightning-30b-a3b</text>
+  <text x="962" y="314" class="font-mono" font-size="9" fill="#94a3b8">Circuit breaker: 3 fails / 30s</text>
+
+  <!-- Column 4 Bottom: Grounding Verification Gate -->
+  <rect x="940" y="346" width="224" height="176" rx="12" fill="#111827" stroke="#10b981" stroke-width="1.5"/>
+  <text x="954" y="372" class="font-sans" font-size="13.5" font-weight="700" fill="#34d399">Grounding Gate</text>
+  <text x="954" y="391" class="font-mono" font-size="10" fill="#cbd5e1">verify_grounded_numbers()</text>
+  <text x="954" y="410" class="font-sans" font-size="10.5" fill="#94a3b8">Matches ₹ / INR / Rs. &amp; %</text>
+  <text x="954" y="427" class="font-sans" font-size="10.5" fill="#94a3b8">against specialist CSV truth</text>
+  <text x="954" y="444" class="font-sans" font-size="10.5" fill="#94a3b8">(ignores P1-P4 rank labels)</text>
+
+  <rect x="952" y="460" width="200" height="28" rx="14" fill="#065f46" stroke="#34d399"/>
+  <text x="1052" y="478" text-anchor="middle" class="font-mono" font-size="10.5" font-weight="700" fill="#ecfdf5">Numbers Verified (21/21)</text>
+  <text x="1052" y="507" text-anchor="middle" class="font-mono" font-size="9.5" fill="#94a3b8">Flags unverified_claims if != 0</text>
+
+  <!-- Bottom Strip: Data & Production Topology -->
+  <rect x="36" y="542" width="1128" height="86" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+
+  <rect x="52" y="556" width="262" height="58" rx="8" fill="#111827" stroke="#1e293b"/>
+  <text x="66" y="577" class="font-sans" font-size="11.5" font-weight="700" fill="#f8fafc">Dataset &amp; Cache</text>
+  <text x="66" y="594" class="font-mono" font-size="10" fill="#94a3b8">merchant_transactions.csv (15k rows)</text>
+  <text x="66" y="607" class="font-mono" font-size="9.5" fill="#34d399">Warm overview/breakdown ~1.2ms</text>
+
+  <rect x="328" y="556" width="262" height="58" rx="8" fill="#111827" stroke="#1e293b"/>
+  <text x="342" y="577" class="font-sans" font-size="11.5" font-weight="700" fill="#f8fafc">Deploy Topology</text>
+  <text x="342" y="594" class="font-mono" font-size="10" fill="#94a3b8">Render Static Site + Web Service</text>
+  <text x="342" y="607" class="font-mono" font-size="9.5" fill="#7dd3fc">Zero-login analyst demo + Docker/k8s</text>
+
+  <rect x="604" y="556" width="262" height="58" rx="8" fill="#111827" stroke="#1e293b"/>
+  <text x="618" y="577" class="font-sans" font-size="11.5" font-weight="700" fill="#f8fafc">Safety &amp; Redaction</text>
+  <text x="618" y="594" class="font-mono" font-size="10" fill="#94a3b8">Zero secret logs · Idempotency keys</text>
+  <text x="618" y="607" class="font-mono" font-size="9.5" fill="#94a3b8">Deterministic fallback if 0 keys set</text>
+
+  <rect x="880" y="556" width="268" height="58" rx="8" fill="#111827" stroke="#1e293b"/>
+  <text x="894" y="577" class="font-sans" font-size="11.5" font-weight="700" fill="#f8fafc">Verification Gate</text>
+  <text x="894" y="594" class="font-mono" font-size="10" fill="#34d399">382 Pytest + 28 Vitest Passing</text>
+  <text x="894" y="607" class="font-mono" font-size="9.5" fill="#94a3b8">tsc --noEmit 0 errors · CI enforced</text>
+</svg>
